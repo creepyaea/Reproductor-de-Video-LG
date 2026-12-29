@@ -22,6 +22,12 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaCodec;
+import android.media.MediaCodecList;
+import android.media.AudioTrack;
+import android.media.PlaybackParams;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -81,11 +87,42 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     private float speed = 1f;
     private static final float[] SPEED_STEPS = {0.25f,0.5f,0.75f,1f,1.25f,1.5f,1.75f,2f,2.5f,3f};
     private int videoW, videoH;
+    // v54: diagnóstico/selección de audio (grabaciones de iPhone sin
+    // sonido: pista muda, varias pistas o códec no compatible).
+    private static class TrackProbe {
+        int index, channels, sampleRate, width, height, bitrate;
+        String mime = "", lang = "";
+        boolean audio, video, text;
+    }
+    // v55: subtitulos ES/EN automaticos (pista integrada o .srt/.vtt
+    // externo con el mismo nombre). Sin reconocimiento de voz: no se
+    // inventan subtitulos si el video no trae pista/archivo.
+    private static class Cue { int start, end; String text; }
+    private OutlineTextView subtitleView;
+    private int subtitleMode = 0; // 0 automatico, 1 espanol, 2 ingles, 3 apagado
+    private final java.util.Map<String, List<Cue>> externalSubs =
+            new java.util.HashMap<>();
+    private String externalSubsUri = "";
+    private boolean externalSubsLoading = false;
+    private List<Cue> activeExternalCues;
+    private final Runnable subtitleTicker = new Runnable() {
+        public void run() {
+            updateExternalSubtitle();
+            if (activeExternalCues != null) ui.postDelayed(this, 200);
+        }
+    };
+    private List<TrackProbe> probeTracks = new ArrayList<>();
+    private String probeUri = "";
+    private boolean audioSelectionApplied = false;
+    private boolean audioNoticeShown = false;
+    private int fallbackExtractorTrack = -1;
+    private AudioFallback audioFallback;
 
     private FrameLayout root;
     private LinearLayout topBar, bottomBar;
     private boolean bottomPortrait = true; // v22: panel según orientación
     private int insetL, insetT, insetR, insetB; // v25 insets barras/corte
+    private android.animation.ValueAnimator controlsFade; // v48 funde solo barras sin saliente (no el panel inferior)
     private OutlineTextView titleView, centerMsg;
     private TextView timeCur, timeTotal;
     private IconBtn playBtn, starBtn, speakerBtn, shotBtn;
@@ -105,10 +142,17 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         try { return android.graphics.Typeface.createFromAsset(getAssets(), "fonts/OldeEnglish.ttf"); }
         catch (Exception e) { return android.graphics.Typeface.DEFAULT_BOLD; }
     }
-    // v34: fuente de las opciones de menú de vuelta a Olde English
-    // (Tadeo: "oldondon"), rojo oscuro sin contorno como v33.
+    // v49: opciones de menú/diálogo en Vampire Wars (la última
+    // fuente que mandó Tadeo; no Olde English), rojo oscuro sin
+    // contorno como v33. Títulos se quedan en Olde English.
+    private android.graphics.Typeface vampireFont;
     private android.graphics.Typeface gothikFont() {
-        return oldeFont();
+        if (vampireFont == null) {
+            try { vampireFont = android.graphics.Typeface.createFromAsset(
+                    getAssets(), "fonts/Vampire_Wars.ttf"); }
+            catch (Exception e) { vampireFont = oldeFont(); }
+        }
+        return vampireFont;
     }
 
     /** Texto verde Olde English con contorno rojo muy delgado (v13;
@@ -421,6 +465,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         speed = clampF(getSharedPreferences("prefs", MODE_PRIVATE)
                 .getFloat("speed", 1f), 0.25f, 3f);
         speed = nearestSpeed(speed);
+        subtitleMode = 3; // v56: sin opción de subtítulos (pedido de Tadeo)
         try { buildUi(); } catch (Exception e) { showFatal(e); return; }
         // v15: con enableOnBackInvokedCallback hay que registrar el callback,
         // si no onBackPressed no se llama en Android 13+.
@@ -452,8 +497,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         return t;
     }
 
-    /** v28: opciones de menú en Gothik Steel, turquesa con contorno
-     *  negro muy delgado, sobre fondo verde/azul rey/rosa. */
+    /** v49: opciones de menú en Vampire Wars, rojo oscuro sin
+     *  contorno, sobre fondo verde/azul rey/rosa. */
     private TextView menuText(String s, int sp, int color) {
         OutlineTextView t = new OutlineTextView();
         t.setText(s); t.setTextSize(sp);
@@ -470,6 +515,11 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
      *  única con ●; checked == -1, lista simple. */
     private void menuDialog(String title, String[] items, int checked,
                             java.util.function.IntConsumer onPick) {
+        menuDialog(title, items, checked, onPick, false);
+    }
+    private void menuDialog(String title, String[] items, int checked,
+                            java.util.function.IntConsumer onPick,
+                            boolean oldeRows) {
         // v27: cada opción que se abre cambia el fondo en ciclo
         // verde -> azul rey -> rosa
         int bg = Videos.nextMenuColor();
@@ -479,6 +529,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         box.setBackgroundColor(bg);
         if (title != null) {
             TextView head = menuText(title, 34, fg);
+            head.setTypeface(oldeFont()); // v49: título como ya se veía
+            head.setTag("menuTitle");
             head.setBackgroundColor(Videos.shade(bg, 0.78f));
             head.setPadding(dp(22), dp(16), dp(22), dp(16));
             box.addView(head, new LinearLayout.LayoutParams(-1, -2));
@@ -494,6 +546,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                     ? (i == checked ? "\u25CF  " : "\u25CB  ") + items[i]
                     : items[i];
             TextView row = menuText(label, 32, fg);
+            if (oldeRows) row.setTypeface(oldeFont()); // v55 menu ⋮
             row.setPadding(dp(22), dp(14), dp(22), dp(14));
             row.setClickable(true);
             pressEffect(row); // v18 efecto sumir
@@ -520,16 +573,24 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     private void recolorTree(View v, int bg, int fg) {
         if (v instanceof TextView) {
             TextView tv = (TextView) v;
-            tv.setTextColor(Videos.MENU_TEXT_TURQ); // v31 negro
-            tv.setTypeface(gothikFont());           // v28 Gothik Steel
+            tv.setTextColor(Videos.MENU_TEXT_TURQ); // v33 rojo oscuro
+            // v49: títulos como ya se veían (Olde English); opciones
+            // y demás textos en Vampire Wars.
+            boolean isTitle = tv.getId() == android.R.id.title
+                    || "menuTitle".equals(tv.getTag());
+            tv.setTypeface(isTitle ? oldeFont() : gothikFont());
             if (tv instanceof OutlineTextView) {
                 ((OutlineTextView) tv).outlineRatio = 0f; // v33 sin contorno
             } else {
-                // contorno turquesa vía sombra fina
                 tv.setShadowLayer(0, 0, 0, 0); // v33 sin contorno/sombra
-                float px = tv.getTextSize();
-                if (px > 0 && tv.getTag() == null)
-                    tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, px * 1.18f);
+                // v49: agrandar una sola vez aunque se recoloree de
+                // nuevo tras el layout.
+                if (tv.getTag() == null) {
+                    tv.setTag("recolored");
+                    float px = tv.getTextSize();
+                    if (px > 0)
+                        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, px * 1.18f);
+                }
             }
         }
         if (v instanceof Button) v.setBackgroundColor(Videos.shade(bg, 0.78f));
@@ -550,7 +611,18 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         d.show();
         if (d.getWindow() != null) {
             d.getWindow().setBackgroundDrawable(new ColorDrawable(bg));
-            recolorTree(d.getWindow().getDecorView(), bg, fg);
+            View decor = d.getWindow().getDecorView();
+            recolorTree(decor, bg, fg);
+            // v49: recolorear tras el layout por si alguna fila/vista
+            // del diálogo se crea después de show().
+            decor.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                        int ol, int ot, int orr, int ob) {
+                    v.removeOnLayoutChangeListener(this);
+                    recolorTree(decor, bg, fg);
+                }
+            });
+            decor.postDelayed(() -> recolorTree(decor, bg, fg), 80);
         }
     }
 
@@ -972,6 +1044,25 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         cm.gravity = Gravity.CENTER;
         root.addView(centerMsg, cm);
 
+        // v55: subtitulos estilo pelicula: Olde English mediano,
+        // amarillo con contorno negro, abajo al centro.
+        subtitleView = new OutlineTextView();
+        subtitleView.setText(""); subtitleView.setTextSize(24);
+        subtitleView.setTextColor(0xFFFFFF00); // amarillo
+        subtitleView.outline = true;
+        subtitleView.outlineColor = Color.BLACK;
+        subtitleView.outlineRatio = 0.16f;
+        subtitleView.setGravity(Gravity.CENTER);
+        subtitleView.setTypeface(oldeFont());
+        subtitleView.setPadding(dp(14), dp(4), dp(14), dp(4));
+        subtitleView.setVisibility(View.GONE);
+        subtitleView.setClickable(false); subtitleView.setFocusable(false);
+        FrameLayout.LayoutParams subLp = new FrameLayout.LayoutParams(-1, -2);
+        subLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        subLp.leftMargin = dp(24); subLp.rightMargin = dp(24);
+        subLp.bottomMargin = dp(150);
+        root.addView(subtitleView, subLp);
+
         // Barra superior transparente: ★ título verde ... captura ⋮
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1039,11 +1130,18 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             // Se reservan insets de barras del sistema + corte de
             // pantalla en TODOS los lados para que nada quede tapado.
             android.graphics.Insets _bars = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
-            int[] bars = new int[]{_bars.left, _bars.top, _bars.right, _bars.bottom};
-            insetL = bars[0]; insetT = bars[1];
-            insetR = bars[2]; insetB = bars[3];
-            applyBarInsets();
-            root.post(this::positionShot);
+            // v47: reservar el inset MAYOR visto en esta orientación.
+            // Al mostrar/esconder la navegación con la interfaz el
+            // inset cambia y el panel (barra amarilla) se reacomodaba
+            // a mitad del fundido: ese era el trabón/salto. Con el
+            // máximo reservado el acomodo nunca cambia durante el fade.
+            int nl = Math.max(insetL, _bars.left), nt = Math.max(insetT, _bars.top);
+            int nr = Math.max(insetR, _bars.right), nb = Math.max(insetB, _bars.bottom);
+            if (nl != insetL || nt != insetT || nr != insetR || nb != insetB) {
+                insetL = nl; insetT = nt; insetR = nr; insetB = nb;
+                applyBarInsets();
+                root.post(this::positionShot);
+            }
             return in;
         });
         root.post(this::positionShot);
@@ -1249,6 +1347,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     @Override public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         boolean portrait = newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE;
+        insetL = insetT = insetR = insetB = 0; // v47 nueva orientación, nuevos insets
         if (bottomBar != null && portrait != bottomPortrait) {
             buildBottomContents(portrait);
         }
@@ -1460,6 +1559,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             speedLp.bottomMargin = dp(150); // se ajusta en positionShot()
             if (root != null) root.addView(speedRow, speedLp);
             speedRow.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
+            speedRow.setAlpha(controlsVisible ? 1f : 0f); // v48
 
             LinearLayout controls = new LinearLayout(this);
             controls.setGravity(Gravity.CENTER);
@@ -1527,12 +1627,23 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             speedLp.bottomMargin = dp(120); // se ajusta en positionShot()
             if (root != null) root.addView(speedRow, speedLp);
             speedRow.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
+            speedRow.setAlpha(controlsVisible ? 1f : 0f); // v48
 
             bottomBar.addView(row, new LinearLayout.LayoutParams(-1, -2));
         }
 
+        // v48: el panel inferior NUNCA se funde ni lleva capa de
+        // hardware: la linea/bola sobresalen por encima de sus
+        // limites (margen superior negativo del SeekBar) y la capa
+        // las recortaba a la mitad (video de Tadeo: bola cortada,
+        // panel incompleto/trabado). Aparece/desaparece completo
+        // al instante, alpha siempre 1, sin translation.
+        bottomBar.animate().cancel();
+        bottomBar.setLayerType(View.LAYER_TYPE_NONE, null);
+        bottomBar.setTranslationX(0f);
+        bottomBar.setTranslationY(0f);
+        bottomBar.setAlpha(1f);
         bottomBar.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
-        bottomBar.setAlpha(controlsVisible ? 1f : 0f);
         bottomBar.bringToFront();
         if (shotBtn != null) shotBtn.bringToFront();
         if (speedOverlay && speedRowView != null) speedRowView.bringToFront();
@@ -1600,7 +1711,18 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             levelBar.setLayoutParams(lb);
         }
     }
+    private void positionSubtitle() {
+        if (subtitleView == null) return;
+        FrameLayout.LayoutParams lp =
+                (FrameLayout.LayoutParams) subtitleView.getLayoutParams();
+        int h = bottomBar != null ? bottomBar.getHeight() : 0;
+        if (h <= 0) h = dp(140);
+        lp.bottomMargin = controlsVisible ? h + dp(10) : insetB + dp(24);
+        subtitleView.setLayoutParams(lp);
+        subtitleView.bringToFront();
+    }
     private void positionShot() {
+        positionSubtitle();
         if (bottomBar == null) return;
         int h = bottomBar.getHeight();
         if (h <= 0) h = dp(140);
@@ -1675,15 +1797,15 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     }
 
     private boolean isFavorite() {
-        if (uris.isEmpty()) return false;
-        return getSharedPreferences("prefs", MODE_PRIVATE)
-                .getBoolean("fav_" + uris.get(index).hashCode(), false);
+        if (uris.isEmpty() || index < 0 || index >= uris.size()) return false;
+        // v50: favorito compartido con la Galería (antes quedaba en un
+        // booleano local por hash y no aparecía en ningún lugar)
+        return Videos.isFavorite(this, uris.get(index));
     }
     private void toggleFavorite() {
-        if (uris.isEmpty()) return;
+        if (uris.isEmpty() || index < 0 || index >= uris.size()) return;
         boolean fav = !isFavorite();
-        getSharedPreferences("prefs", MODE_PRIVATE).edit()
-                .putBoolean("fav_" + uris.get(index).hashCode(), fav).apply();
+        Videos.setFavorite(this, uris.get(index), fav);
         updateTitle();
         flash(fav ? "Añadido a favoritos" : "Quitado de favoritos");
     }
@@ -1721,27 +1843,81 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         // v35: SOLO vertical baja/sube más rápido; horizontal igual (250ms)
         final int fadeMs = isPortrait() ? 120 : 250;
         syncNavBarWithControls(); // v24: tocar muestra SOLO la barra de navegación
-        View[] bars = speedOverlay
-                ? new View[]{topBar, bottomBar, shotBtn, speedRowView}
-                : new View[]{topBar, bottomBar, shotBtn};
-        for (View bar : bars) {
-            if (bar == null) continue;
-            bar.animate().cancel();
-            if (show) {
+        // v48 (repetición del trabón): el panel inferior con la barra
+        // amarilla NO entra al fundido. En v47 llevaba alpha +
+        // LAYER_TYPE_HARDWARE y la capa recortaba todo lo que
+        // sobresale de sus límites: la línea y la bola verde van con
+        // margen superior negativo sobre la orilla del panel, así que
+        // se veían cortadas a la mitad e incompletas durante (y tras)
+        // la transición. Ahora el panel aparece/desaparece COMPLETO
+        // al instante (alpha 1 siempre, sin capa, sin translation) y
+        // solo funden las barras sin saliente: superior, captura y
+        // velocidad. Sin capas de hardware en ninguna (nada que
+        // recortar) y el estado final se fuerza al terminar.
+        if (bottomBar != null) {
+            bottomBar.animate().cancel();
+            bottomBar.setLayerType(View.LAYER_TYPE_NONE, null);
+            bottomBar.setTranslationX(0f);
+            bottomBar.setTranslationY(0f);
+            bottomBar.setAlpha(1f);
+            bottomBar.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (show) bottomBar.bringToFront();
+        }
+        final java.util.List<View> bars = new java.util.ArrayList<>();
+        if (topBar != null) bars.add(topBar);
+        if (shotBtn != null) bars.add(shotBtn);
+        if (speedOverlay && speedRowView != null) bars.add(speedRowView);
+        if (controlsFade != null) controlsFade.cancel();
+        // Alpha actual de una barra que sí funde (la superior), para
+        // que tocar a mitad del fundido no reinicie desde 0/1.
+        float from = topBar != null ? topBar.getAlpha() : (show ? 0f : 1f);
+        if (show) {
+            for (View bar : bars) {
+                bar.animate().cancel();
+                bar.setLayerType(View.LAYER_TYPE_NONE, null);
+                bar.setTranslationX(0f);
+                bar.setTranslationY(0f);
                 if (bar == shotBtn) applyShotVisibility();
                 else bar.setVisibility(View.VISIBLE);
-                if (bar == speedRowView) positionShot();
-                if (bar.getVisibility() == View.VISIBLE) {
-                    bar.setAlpha(0f);
-                    bar.animate().alpha(1f).setDuration(fadeMs).start();
-                }
-            } else {
-                final View b = bar;
-                b.animate().alpha(0f).setDuration(fadeMs)
-                        .withEndAction(() -> { if (!controlsVisible) b.setVisibility(View.GONE); })
-                        .start();
+                bar.setAlpha(from);
             }
+            if (speedOverlay && speedRowView != null) positionShot();
+            if (shotBtn != null) shotBtn.bringToFront();
+            if (speedOverlay && speedRowView != null) speedRowView.bringToFront();
         }
+        final float target = show ? 1f : 0f;
+        int dur = Math.max(1, Math.round(fadeMs * Math.abs(target - from)));
+        final android.animation.ValueAnimator fade =
+                android.animation.ValueAnimator.ofFloat(from, target);
+        controlsFade = fade;
+        fade.setDuration(dur);
+        fade.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        fade.addUpdateListener(a -> {
+            float alpha = (Float) a.getAnimatedValue();
+            for (View bar : bars) if (bar.getVisibility() == View.VISIBLE) bar.setAlpha(alpha);
+        });
+        fade.addListener(new android.animation.AnimatorListenerAdapter() {
+            boolean cancelled;
+            @Override public void onAnimationCancel(android.animation.Animator a) { cancelled = true; }
+            @Override public void onAnimationEnd(android.animation.Animator a) {
+                // Solo el animador vigente manda el estado final; uno
+                // cancelado por un toque nuevo no toca nada.
+                if (cancelled || controlsFade != fade) return;
+                for (View bar : bars) {
+                    bar.setLayerType(View.LAYER_TYPE_NONE, null);
+                    bar.setTranslationX(0f);
+                    bar.setTranslationY(0f);
+                    bar.setAlpha(target);
+                    if (!controlsVisible) bar.setVisibility(View.GONE);
+                }
+                if (bottomBar != null) {
+                    bottomBar.setAlpha(1f);
+                    bottomBar.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
+                }
+            }
+        });
+        fade.start();
+        positionSubtitle();
         if (show) scheduleHide();
         else ui.removeCallbacks(hideControls);
     }
@@ -1765,6 +1941,10 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         boolean on = getSharedPreferences("prefs", MODE_PRIVATE)
                 .getBoolean("screenshot_btn", true);
         shotBtn.setVisibility(on && controlsVisible ? View.VISIBLE : View.GONE);
+        // v48: si estaba apagado durante el fundido su alpha quedó
+        // atrás; al encenderlo sigue el alpha de la barra superior.
+        shotBtn.setAlpha(controlsVisible
+                ? (topBar != null ? topBar.getAlpha() : 1f) : 0f);
     }
 
     // ---- MediaPlayer ----
@@ -1809,6 +1989,14 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         releasePlayer(); // v42 limpia seek en vuelo/pendiente del anterior
         if (!stepTransition) { stepTarget = -1; stepAccumMs = 0; }
         prepared = false;
+        audioSelectionApplied = false;
+        audioNoticeShown = false;
+        fallbackExtractorTrack = -1;
+        probeTracks = new ArrayList<>();
+        probeUri = uris.get(index);
+        clearSubtitles();
+        // v56: no se cargan subtítulos externos ni integrados
+        probeCurrentAsync(probeUri);
         player = new MediaPlayer();
         try {
             player.setSurface(surface);
@@ -1817,6 +2005,12 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build());
             requestAudioFocus();
             player.setDataSource(this, Uri.parse(uris.get(index)));
+            player.setOnTimedTextListener((mp, text) -> {
+                if (mp != player || subtitleMode == 3
+                        || activeExternalCues != null) return;
+                String t = text == null ? null : text.getText();
+                showSubtitleText(t);
+            });
             player.setOnPreparedListener(mp -> {
               try {
                 prepared = true;
@@ -1824,6 +2018,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                 videoW = mp.getVideoWidth();
                 videoH = mp.getVideoHeight();
                 applyAspect();
+                applyAudioSelection(); // v54 pista de audio preferida
+                applySubtitleSelection(); // v55 ES/EN automatico
                 // v42: UN solo seek inicial. Antes reanudar posicion,
                 // toques encolados y deslizamiento encolado podian
                 // emitir varios seekTo seguidos en onPrepared y dejar
@@ -1965,6 +2161,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     }
 
     private void releasePlayer() {
+        stopAudioFallback(); // v54
         clearSeekState(); // v42 ningun pendiente sobrevive al video
         if (player != null) {
             try { player.stop(); } catch (Exception ignored) {}
@@ -2188,12 +2385,12 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         for (int i = 0; i < SPEED_STEPS.length; i++)
             if (SPEED_STEPS[i] == nearestSpeed(speed)) idx = i;
         float nv = SPEED_STEPS[clamp(idx + dir, 0, SPEED_STEPS.length - 1)];
-        if (nv == speed) { flash(speedText()); return; }
+        if (nv == speed) return; // v50: sin recuadro central de velocidad
         speed = nv;
         getSharedPreferences("prefs", MODE_PRIVATE).edit().putFloat("speed", speed).apply();
         if (speedLabelView != null) speedLabelView.setText(speedText());
         applySpeed();
-        flash("Velocidad " + speedText());
+        // v50: la velocidad solo se ve en su etiqueta − x1.0 +
         scheduleHide();
     }
     private void applySpeed() {
@@ -2293,17 +2490,19 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
 
     private void showMenu(View anchor) {
         // Menú en diálogo (fiable): orden exacto del Leon
-        String[] items = {"Proporción de pantalla", "Subtítulo", "Compartir",
-                "Ajustes", "Detalles"};
+        // v56: sin Subtítulo; Audio se queda. Todas las filas de
+        // este recuadro en Olde English (oldeRows=true).
+        String[] items = {"Proporción de pantalla", "Audio",
+                "Compartir", "Ajustes", "Detalles"};
         menuDialog(null, items, -1, which -> {
             switch (which) {
                 case 0: aspectDialog(); break;
-                case 1: subtitleDialog(); break;
+                case 1: audioDialog(); break;
                 case 2: shareCurrent(); break;
                 case 3: ajustesDialog(); break;
                 default: detailsDialog(); break;
             }
-        });
+        }, true); // v55/v56: este recuadro en Olde English
     }
 
     private void saveAspect() {
@@ -2322,6 +2521,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(bg);
         TextView head = menuText("Proporción de pantalla", 34, Videos.MENU_TEXT_TURQ);
+        head.setTypeface(oldeFont()); // v49: título como ya se veía
+        head.setTag("menuTitle");
         head.setBackgroundColor(Videos.shade(bg, 0.78f));
         head.setPadding(dp(22), dp(16), dp(22), dp(16));
         box.addView(head, new LinearLayout.LayoutParams(-1, -2));
@@ -2379,6 +2580,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setBackgroundColor(bg);
         TextView head = menuText(title, 34, fg);
+        head.setTypeface(oldeFont()); // v49: título como ya se veía
+        head.setTag("menuTitle");
         head.setBackgroundColor(Videos.shade(bg, 0.78f));
         head.setPadding(dp(20), dp(14), dp(20), dp(14));
         wrap.addView(head, new LinearLayout.LayoutParams(-1, -2));
@@ -2521,6 +2724,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         });
         wrap.addView(bar);
         TextView head = menuText("Brillo", 34, MENU_BLUE);
+        head.setTypeface(oldeFont()); // v49: título como ya se veía
+        head.setTag("menuTitle");
         head.setBackgroundColor(MENU_GREEN_DARK);
         head.setPadding(dp(22), dp(16), dp(22), dp(16));
         LinearLayout outer = new LinearLayout(this);
@@ -2567,39 +2772,824 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         });
     }
 
-    private void subtitleDialog() {
-        if (player == null || !prepared) return;
-        MediaPlayer.TrackInfo[] tracks;
-        try { tracks = player.getTrackInfo(); } catch (Exception e) { tracks = null; }
-        if (tracks == null) tracks = new MediaPlayer.TrackInfo[0];
-        List<Integer> textTracks = new ArrayList<>();
-        List<String> labels = new ArrayList<>();
-        labels.add("Sin subtítulos");
-        for (int i = 0; i < tracks.length; i++) {
-            if (tracks[i].getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT
-                    || tracks[i].getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE) {
-                textTracks.add(i);
-                String lang = tracks[i].getLanguage();
-                labels.add("Subtítulos " + (lang == null || lang.isEmpty() ? (i + 1) : lang));
+    // ---- v55: subtitulos ES/EN automaticos ----
+    private static String normalizeLang(String lang) {
+        if (lang == null) return "";
+        String l = lang.trim().toLowerCase(Locale.ROOT);
+        if (l.startsWith("es") || l.startsWith("spa") || l.contains("spanish")
+                || l.contains("espanol") || l.contains("español")
+                || l.contains("castellano")) return "es";
+        if (l.startsWith("en") || l.startsWith("eng") || l.contains("english")
+                || l.contains("ingles") || l.contains("inglés")) return "en";
+        return "";
+    }
+    private String audioLanguage() {
+        for (TrackProbe t : probeTracks)
+            if (t.audio && !normalizeLang(t.lang).isEmpty())
+                return normalizeLang(t.lang);
+        try {
+            if (player != null) {
+                MediaPlayer.TrackInfo[] tr = player.getTrackInfo();
+                if (tr != null) for (MediaPlayer.TrackInfo t : tr)
+                    if (t.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO
+                            && !normalizeLang(t.getLanguage()).isEmpty())
+                        return normalizeLang(t.getLanguage());
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+    /** Automatico: detecta el idioma del audio y pone subtitulos en
+     *  el otro (audio ingles -> espanol, audio espanol -> ingles);
+     *  si no se sabe, espanol primero. */
+    private String desiredSubtitleLang() {
+        if (subtitleMode == 1) return "es";
+        if (subtitleMode == 2) return "en";
+        String a = audioLanguage();
+        return "es".equals(a) ? "en" : "es";
+    }
+    private void clearSubtitles() {
+        activeExternalCues = null;
+        ui.removeCallbacks(subtitleTicker);
+        externalSubs.clear();
+        externalSubsUri = "";
+        showSubtitleText(null);
+    }
+    private void showSubtitleText(String t) {
+        if (subtitleView == null) return;
+        String clean = t == null ? "" : t.replaceAll("<[^>]+>", "")
+                .replace("&nbsp;", " ").trim();
+        if (clean.isEmpty()) {
+            subtitleView.setText("");
+            subtitleView.setVisibility(View.GONE);
+        } else {
+            subtitleView.setText(clean);
+            subtitleView.setVisibility(View.VISIBLE);
+            subtitleView.bringToFront();
+        }
+    }
+    private List<Integer> embeddedTextTracks() {
+        List<Integer> out = new ArrayList<>();
+        try {
+            if (player == null) return out;
+            MediaPlayer.TrackInfo[] tr = player.getTrackInfo();
+            if (tr == null) return out;
+            for (int i = 0; i < tr.length; i++)
+                if (tr[i].getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT
+                        || tr[i].getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE)
+                    out.add(i);
+        } catch (Exception ignored) {}
+        return out;
+    }
+    private String embeddedTrackLang(int trackIndex) {
+        for (TrackProbe t : probeTracks)
+            if (t.index == trackIndex && t.text)
+                return normalizeLang(t.lang);
+        try {
+            MediaPlayer.TrackInfo[] tr = player.getTrackInfo();
+            if (tr != null && trackIndex < tr.length)
+                return normalizeLang(tr[trackIndex].getLanguage());
+        } catch (Exception ignored) {}
+        return "";
+    }
+    /** Aplica el modo guardado. Devuelve true si quedo una pista o
+     *  archivo externo activo. */
+    private boolean applySubtitleSelection() {
+        if (subtitleMode == 3) {
+            activeExternalCues = null;
+            ui.removeCallbacks(subtitleTicker);
+            for (int t : embeddedTextTracks())
+                try { player.deselectTrack(t); } catch (Exception ignored) {}
+            showSubtitleText(null);
+            return false;
+        }
+        String want = desiredSubtitleLang();
+        String other = "es".equals(want) ? "en" : "es";
+        // Externo exacto o sin idioma (mismo nombre) primero.
+        List<Cue> ext = externalSubs.get(want);
+        if (ext == null || ext.isEmpty()) ext = externalSubs.get("");
+        if (subtitleMode == 0 && (ext == null || ext.isEmpty()))
+            ext = externalSubs.get(other);
+        List<Integer> tracks = embeddedTextTracks();
+        int embedded = -1;
+        for (int t : tracks) if (want.equals(embeddedTrackLang(t))) { embedded = t; break; }
+        if (embedded < 0 && subtitleMode == 0)
+            for (int t : tracks) if (other.equals(embeddedTrackLang(t))) { embedded = t; break; }
+        if (embedded < 0 && subtitleMode == 0 && !tracks.isEmpty())
+            embedded = tracks.get(0);
+        if (ext != null && !ext.isEmpty()) {
+            for (int t : tracks)
+                try { player.deselectTrack(t); } catch (Exception ignored) {}
+            boolean wasActive = activeExternalCues == ext;
+            activeExternalCues = ext;
+            if (!wasActive) {
+                ui.removeCallbacks(subtitleTicker);
+                ui.post(subtitleTicker);
+            } else updateExternalSubtitle();
+            return true;
+        }
+        activeExternalCues = null;
+        ui.removeCallbacks(subtitleTicker);
+        if (embedded >= 0 && player != null && prepared) {
+            for (int t : tracks) {
+                try {
+                    if (t == embedded) player.selectTrack(t);
+                    else player.deselectTrack(t);
+                } catch (Exception ignored) {}
+            }
+            return true;
+        }
+        showSubtitleText(null);
+        return false;
+    }
+    private void updateExternalSubtitle() {
+        if (activeExternalCues == null || player == null || !prepared) return;
+        int pos;
+        try {
+            pos = seekHoldTarget >= 0 ? seekHoldTarget
+                    : player.getCurrentPosition();
+        } catch (Exception e) { return; }
+        List<Cue> cues = activeExternalCues;
+        int lo = 0, hi = cues.size() - 1, found = -1;
+        while (lo <= hi) {
+            int mid = (lo + hi) / 2;
+            if (cues.get(mid).start <= pos) { found = mid; lo = mid + 1; }
+            else hi = mid - 1;
+        }
+        if (found >= 0 && pos <= cues.get(found).end)
+            showSubtitleText(cues.get(found).text);
+        else showSubtitleText(null);
+    }
+    /** Busca .srt/.vtt con el mismo nombre del video (y variantes
+     *  .es/.en) en su misma carpeta: archivo fisico si la ruta se
+     *  conoce y MediaStore.Files por nombre+carpeta. */
+    private void loadExternalSubtitles(String uri) {
+        externalSubsUri = uri;
+        externalSubsLoading = true;
+        new Thread(() -> {
+            java.util.Map<String, List<Cue>> found = new java.util.HashMap<>();
+            try {
+                String display = null, rel = null, data = null;
+                try (Cursor c = getContentResolver().query(Uri.parse(uri),
+                        new String[]{android.provider.OpenableColumns.DISPLAY_NAME,
+                                MediaStore.MediaColumns.RELATIVE_PATH,
+                                MediaStore.MediaColumns.DATA},
+                        null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        display = c.getString(0);
+                        rel = c.getString(1);
+                        data = c.getString(2);
+                    }
+                } catch (Exception ignored) {}
+                if (display == null) display = titleFromUri(Uri.parse(uri)) + ".mp4";
+                String base = Videos.stripExt(display);
+                java.util.Map<String, String> names = new java.util.LinkedHashMap<>();
+                for (String ext : new String[]{".srt", ".vtt"}) {
+                    names.put(base + ext, "");
+                    for (String suf : new String[]{"es", "esp", "spa", "spanish", "español"})
+                        names.put(base + "." + suf + ext, "es");
+                    for (String suf : new String[]{"en", "eng", "english", "inglés", "ingles"})
+                        names.put(base + "." + suf + ext, "en");
+                }
+                // 1) archivo fisico junto al video
+                if (data != null) {
+                    java.io.File dir = new java.io.File(data).getParentFile();
+                    if (dir != null) for (java.util.Map.Entry<String, String> e
+                            : names.entrySet()) {
+                        if (found.containsKey(e.getValue())) continue;
+                        java.io.File f = new java.io.File(dir, e.getKey());
+                        if (f.isFile()) {
+                            List<Cue> cues = parseSubtitles(readTextFile(f));
+                            if (!cues.isEmpty()) found.put(e.getValue(), cues);
+                        }
+                    }
+                }
+                // 2) MediaStore.Files por nombre (y carpeta si se sabe)
+                if (found.size() < 3) {
+                    StringBuilder ph = new StringBuilder();
+                    List<String> args = new ArrayList<>();
+                    for (String n : names.keySet()) {
+                        if (ph.length() > 0) ph.append(",");
+                        ph.append("?"); args.add(n);
+                    }
+                    String sel = MediaStore.MediaColumns.DISPLAY_NAME
+                            + " IN (" + ph + ")";
+                    if (rel != null && !rel.isEmpty()) {
+                        sel += " AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=?";
+                        args.add(rel);
+                    }
+                    try (Cursor c = getContentResolver().query(
+                            MediaStore.Files.getContentUri("external"),
+                            new String[]{android.provider.OpenableColumns.DISPLAY_NAME,
+                                    MediaStore.MediaColumns._ID},
+                            sel, args.toArray(new String[0]), null)) {
+                        if (c != null) while (c.moveToNext()) {
+                            String lang = names.get(c.getString(0));
+                            if (lang == null || found.containsKey(lang)) continue;
+                            Uri su = android.content.ContentUris.withAppendedId(
+                                    MediaStore.Files.getContentUri("external"),
+                                    c.getLong(1));
+                            try (java.io.InputStream in =
+                                    getContentResolver().openInputStream(su)) {
+                                if (in != null) {
+                                    List<Cue> cues = parseSubtitles(readTextStream(in));
+                                    if (!cues.isEmpty()) found.put(lang, cues);
+                                }
+                            } catch (Exception ignored) {}
+                        }
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception ignored) {}
+            ui.post(() -> {
+                if (!uri.equals(externalSubsUri)) return;
+                externalSubsLoading = false;
+                externalSubs.clear();
+                externalSubs.putAll(found);
+                applySubtitleSelection();
+            });
+        }, "external-subs").start();
+    }
+    private String readTextFile(java.io.File f) throws Exception {
+        try (java.io.InputStream in = new java.io.FileInputStream(f)) {
+            return readTextStream(in);
+        }
+    }
+    private String readTextStream(java.io.InputStream in) throws Exception {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192]; int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        String t = new String(bos.toByteArray(), "UTF-8");
+        if (t.contains("\uFFFD"))
+            t = new String(bos.toByteArray(), "ISO-8859-1");
+        return t.replace("\uFEFF", "");
+    }
+    private static int parseCueTime(String t) {
+        try {
+            t = t.trim().replace(',', '.');
+            String[] p = t.split(":");
+            double sec = Double.parseDouble(p[p.length - 1]);
+            int min = p.length > 1 ? Integer.parseInt(p[p.length - 2]) : 0;
+            int hr = p.length > 2 ? Integer.parseInt(p[p.length - 3]) : 0;
+            return (int) Math.round(((hr * 60 + min) * 60 + sec) * 1000);
+        } catch (Exception e) { return -1; }
+    }
+    private List<Cue> parseSubtitles(String content) {
+        List<Cue> out = new ArrayList<>();
+        if (content == null) return out;
+        java.util.regex.Pattern time = java.util.regex.Pattern.compile(
+                "(\\d{1,2}:\\d{2}:\\d{2}[,.]\\d{1,3}|\\d{1,2}:\\d{2}[,.]\\d{1,3})"
+                        + "\\s*-->\\s*"
+                        + "(\\d{1,2}:\\d{2}:\\d{2}[,.]\\d{1,3}|\\d{1,2}:\\d{2}[,.]\\d{1,3})");
+        for (String block : content.split("\\r?\\n\\r?\\n")) {
+            String[] lines = block.split("\\r?\\n");
+            for (int i = 0; i < lines.length; i++) {
+                java.util.regex.Matcher m = time.matcher(lines[i]);
+                if (!m.find()) continue;
+                Cue cue = new Cue();
+                cue.start = parseCueTime(m.group(1));
+                cue.end = parseCueTime(m.group(2));
+                StringBuilder txt = new StringBuilder();
+                for (int j = i + 1; j < lines.length; j++) {
+                    String line = lines[j].replaceAll("<[^>]+>", "")
+                            .replaceAll("\\{\\\\[^}]+\\}", "").trim();
+                    if (!line.isEmpty()) {
+                        if (txt.length() > 0) txt.append("\n");
+                        txt.append(line);
+                    }
+                }
+                cue.text = txt.toString();
+                if (cue.start >= 0 && cue.end > cue.start && !cue.text.isEmpty())
+                    out.add(cue);
+                break;
             }
         }
-        if (textTracks.isEmpty()) {
-            Toast.makeText(this, "Este vídeo no trae subtítulos integrados",
-                    Toast.LENGTH_SHORT).show();
+        out.sort((a, b) -> Integer.compare(a.start, b.start));
+        return out;
+    }
+
+    // ---- v54: códecs y pista de audio ----
+    private List<TrackProbe> probeUriSync(String uri) {
+        List<TrackProbe> out = new ArrayList<>();
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            ex.setDataSource(this, Uri.parse(uri), null);
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                MediaFormat f = ex.getTrackFormat(i);
+                TrackProbe t = new TrackProbe();
+                t.index = i;
+                t.mime = f.containsKey(MediaFormat.KEY_MIME)
+                        ? String.valueOf(f.getString(MediaFormat.KEY_MIME)) : "";
+                t.audio = t.mime.startsWith("audio/");
+                t.video = t.mime.startsWith("video/");
+                t.text = t.mime.startsWith("text/")
+                        || t.mime.contains("subrip") || t.mime.contains("ttml")
+                        || t.mime.contains("vtt") || t.mime.contains("tx3g");
+                try { t.lang = f.containsKey(MediaFormat.KEY_LANGUAGE)
+                        ? String.valueOf(f.getString(MediaFormat.KEY_LANGUAGE)) : ""; }
+                catch (Exception ignored) {}
+                try { if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT))
+                    t.channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT); } catch (Exception ignored) {}
+                try { if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE))
+                    t.sampleRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); } catch (Exception ignored) {}
+                try { if (f.containsKey(MediaFormat.KEY_WIDTH))
+                    t.width = f.getInteger(MediaFormat.KEY_WIDTH); } catch (Exception ignored) {}
+                try { if (f.containsKey(MediaFormat.KEY_HEIGHT))
+                    t.height = f.getInteger(MediaFormat.KEY_HEIGHT); } catch (Exception ignored) {}
+                try { if (f.containsKey(MediaFormat.KEY_BIT_RATE))
+                    t.bitrate = f.getInteger(MediaFormat.KEY_BIT_RATE); } catch (Exception ignored) {}
+                out.add(t);
+            }
+        } catch (Exception ignored) {
+        } finally { try { ex.release(); } catch (Exception ignored) {} }
+        return out;
+    }
+
+    private void probeCurrentAsync(String uri) {
+        new Thread(() -> {
+            List<TrackProbe> found = probeUriSync(uri);
+            ui.post(() -> {
+                if (!uri.equals(probeUri)) return;
+                probeTracks = found;
+                applyAudioSelection();
+                applySubtitleSelection(); // v55 ya se sabe idioma audio
+            });
+        }, "codec-probe").start();
+    }
+
+    private List<TrackProbe> audioProbes() {
+        List<TrackProbe> out = new ArrayList<>();
+        for (TrackProbe t : probeTracks) if (t.audio) out.add(t);
+        return out;
+    }
+
+    private static String codecName(String mime) {
+        if (mime == null) return "-";
+        switch (mime) {
+            case "video/avc": return "H.264 (video/avc)";
+            case "video/hevc": return "HEVC/H.265 (video/hevc)";
+            case "video/mp4v-es": return "MPEG-4 (video/mp4v-es)";
+            case "audio/mp4a-latm": return "AAC (audio/mp4a-latm)";
+            case "audio/mpeg": return "MP3 (audio/mpeg)";
+            case "audio/ac3": return "Dolby AC-3 (audio/ac3)";
+            case "audio/eac3": return "Dolby E-AC-3 (audio/eac3)";
+            case "audio/vnd.dts": return "DTS (audio/vnd.dts)";
+            case "audio/vnd.dts.hd": return "DTS-HD (audio/vnd.dts.hd)";
+            case "audio/x-dts": case "audio/dts":
+                return "DTS (" + mime + ")";
+            case "audio/vnd.dolby.mlp": return "Dolby TrueHD (audio/vnd.dolby.mlp)";
+            case "audio/truehd": return "Dolby TrueHD (audio/truehd)";
+            case "audio/raw": return "PCM (audio/raw)";
+            case "audio/alac": return "Apple Lossless ALAC (audio/alac)";
+            case "audio/opus": return "Opus (audio/opus)";
+            case "audio/vorbis": return "Vorbis (audio/vorbis)";
+            case "audio/flac": return "FLAC (audio/flac)";
+            case "audio/amr-wb": return "AMR-WB (audio/amr-wb)";
+            case "audio/amr-nb": return "AMR-NB (audio/amr-nb)";
+            default: return mime.isEmpty() ? "-" : mime;
+        }
+    }
+
+    private List<String> codecDetailLines() {
+        List<String> lines = new ArrayList<>();
+        int videos = 0, audios = 0;
+        for (TrackProbe t : probeTracks) {
+            if (t.video) videos++;
+            if (t.audio) audios++;
+        }
+        lines.add("Pistas: " + probeTracks.size()
+                + " (video " + videos + ", audio " + audios + ")");
+        for (TrackProbe t : probeTracks) {
+            if (t.video) {
+                lines.add("Códec de video: " + codecName(t.mime)
+                        + (t.width > 0 ? " " + t.width + "x" + t.height : ""));
+            } else if (t.audio) {
+                StringBuilder sb = new StringBuilder("Códec de audio: ")
+                        .append(codecName(t.mime));
+                if (t.channels > 0) sb.append(", ").append(t.channels)
+                        .append(t.channels == 1 ? " canal" : " canales");
+                if (t.sampleRate > 0) sb.append(", ").append(t.sampleRate).append(" Hz");
+                if (t.bitrate > 0) sb.append(", ").append(t.bitrate / 1000).append(" kbps");
+                if (t.lang != null && !t.lang.isEmpty() && !"und".equals(t.lang))
+                    sb.append(", ").append(t.lang);
+                if (isSurroundCodec(t.mime))
+                    sb.append(hasAudioDecoder(t.mime)
+                            ? ", decodificador en el teléfono: sí"
+                            : ", decodificador en el teléfono: NO");
+                lines.add(sb.toString());
+            }
+        }
+        if (audios == 0) lines.add("Audio: sin pista de audio en el archivo");
+        return lines;
+    }
+
+    /** v56: audio típico de MKV grabado de otro archivo. MediaPlayer
+     *  en muchos Xiaomi selecciona la pista DTS/AC-3 pero se queda
+     *  mudo; por eso no basta con que haya pista seleccionada. */
+    private static boolean isSurroundCodec(String mime) {
+        return mime != null && (mime.contains("dts")
+                || "audio/ac3".equals(mime) || "audio/eac3".equals(mime)
+                || mime.contains("truehd") || mime.contains("dolby.mlp"));
+    }
+    private static boolean isDtsCodec(String mime) {
+        return mime != null && (mime.contains("dts")
+                || mime.contains("truehd") || mime.contains("dolby.mlp"));
+    }
+    private boolean hasAudioDecoder(String mime) {
+        try {
+            MediaFormat f = MediaFormat.createAudioFormat(mime, 48000, 2);
+            return new MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                    .findDecoderForFormat(f) != null;
+        } catch (Exception e) { return false; }
+    }
+    private void deselectPlayerAudio() {
+        if (player == null) return;
+        for (int t : playerAudioTrackIndexes())
+            try { player.deselectTrack(t); } catch (Exception ignored) {}
+    }
+
+    private int audioScore(TrackProbe t) {
+        int score;
+        if ("audio/mp4a-latm".equals(t.mime)) score = 100;
+        else if ("audio/mpeg".equals(t.mime)) score = 90;
+        else if ("audio/vorbis".equals(t.mime)) score = 80;
+        else if ("audio/opus".equals(t.mime)) score = 70;
+        else if ("audio/flac".equals(t.mime)) score = 65;
+        else if (t.mime.startsWith("audio/amr")) score = 60;
+        else if ("audio/ac3".equals(t.mime) || "audio/eac3".equals(t.mime)) score = 50;
+        else if (isSurroundCodec(t.mime)) score = 45; // DTS/TrueHD de MKV
+        else if ("audio/alac".equals(t.mime)) score = 40;
+        else score = 10;
+        return score + t.channels * 2 + t.sampleRate / 10000;
+    }
+
+    private List<Integer> playerAudioTrackIndexes() {
+        List<Integer> out = new ArrayList<>();
+        if (player == null) return out;
+        try {
+            MediaPlayer.TrackInfo[] tracks = player.getTrackInfo();
+            if (tracks != null) for (int i = 0; i < tracks.length; i++)
+                if (tracks[i].getTrackType()
+                        == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) out.add(i);
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    /** Elige la mejor pista de audio (AAC primero; a igualdad, más
+     *  canales/muestreo y la última, que en grabaciones de iPhone
+     *  suele ser la del micrófono si la primera viene muda). Si el
+     *  MediaPlayer no seleccionó ninguna pero el archivo sí trae
+     *  audio, intenta decodificarla aparte (AC-3/E-AC-3/ALAC/Opus)
+     *  y si ni eso se puede, avisa el códec en vez de silencio. */
+    private void applyAudioSelection() {
+        if (audioSelectionApplied || player == null || !prepared
+                || probeTracks.isEmpty()) return;
+        audioSelectionApplied = true;
+        List<TrackProbe> audios = audioProbes();
+        if (audios.isEmpty()) {
+            if (!audioNoticeShown) {
+                audioNoticeShown = true;
+                Toast.makeText(this, "Este vídeo no trae pista de audio "
+                        + "(revisa Detalles: códecs y pistas)",
+                        Toast.LENGTH_LONG).show();
+            }
             return;
         }
-        menuDialog("Subtítulos", labels.toArray(new String[0]), -1, which -> {
+        int best = 0;
+        for (int i = 1; i < audios.size(); i++)
+            if (audioScore(audios.get(i)) >= audioScore(audios.get(best))) best = i;
+        List<Integer> playerTracks = playerAudioTrackIndexes();
+        int selected = -1;
+        try { selected = player.getSelectedTrack(
+                MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO); }
+        catch (Exception ignored) {}
+        TrackProbe bestTrack = audios.get(best);
+        // v56 MKV: DTS/AC-3/E-AC-3/TrueHD. Aunque MediaPlayer diga
+        // que seleccionó la pista puede quedarse mudo; si el
+        // teléfono trae decodificador MediaCodec, se decodifica
+        // aparte y se deselecciona el audio de MediaPlayer (sin eco).
+        if (isSurroundCodec(bestTrack.mime)) {
+            if (hasAudioDecoder(bestTrack.mime)) {
+                deselectPlayerAudio();
+                startAudioFallback(bestTrack);
+                return;
+            }
+            if (isDtsCodec(bestTrack.mime)) {
+                // Sin decodificador DTS/TrueHD no hay forma de oírlo
+                // en esta app: aviso claro nombrando el códec.
+                deselectPlayerAudio();
+                showUnsupportedAudio(bestTrack.mime);
+                return;
+            }
+            // AC-3/E-AC-3 sin decodificador listado: se deja que
+            // MediaPlayer lo intente (algunos fabricantes lo decodifican).
+        }
+        if (best < playerTracks.size()
+                && (audios.size() > 1 || selected < 0)) {
             try {
-                if (which == 0) {
-                    for (int t : textTracks) player.deselectTrack(t);
-                } else {
-                    player.selectTrack(textTracks.get(which - 1));
+                player.selectTrack(playerTracks.get(best));
+                selected = player.getSelectedTrack(
+                        MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO);
+            } catch (Exception ignored) {}
+        }
+        if (selected < 0) startAudioFallback(bestTrack);
+    }
+
+    private void audioDialog() {
+        if (probeTracks.isEmpty() && !uris.isEmpty())
+            probeTracks = probeUriSync(uris.get(index));
+        List<TrackProbe> audios = audioProbes();
+        if (audios.isEmpty()) {
+            showColored(new AlertDialog.Builder(this).setTitle("Audio")
+                    .setMessage("Este vídeo no trae pista de audio en el "
+                            + "archivo, por eso no se escucha. En Detalles "
+                            + "se ven los códecs y pistas que sí trae.")
+                    .setPositiveButton("OK", null).create());
+            return;
+        }
+        List<Integer> playerTracks = playerAudioTrackIndexes();
+        int selected = -1;
+        try { if (player != null) selected = player.getSelectedTrack(
+                MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO); }
+        catch (Exception ignored) {}
+        String[] labels = new String[audios.size()];
+        int checked = -1;
+        for (int i = 0; i < audios.size(); i++) {
+            TrackProbe t = audios.get(i);
+            labels[i] = "Pista " + (i + 1) + ": " + codecName(t.mime)
+                    + (t.channels > 0 ? ", " + t.channels + " canal(es)" : "")
+                    + (t.sampleRate > 0 ? ", " + t.sampleRate + " Hz" : "")
+                    + (t.lang != null && !t.lang.isEmpty() && !"und".equals(t.lang)
+                            ? ", " + t.lang : "");
+            if (i < playerTracks.size() && playerTracks.get(i) == selected) checked = i;
+            if (fallbackExtractorTrack == t.index) checked = i;
+        }
+        menuDialog("Audio", labels, checked, which -> {
+            TrackProbe t = audios.get(which);
+            stopAudioFallback();
+            if (isSurroundCodec(t.mime) && hasAudioDecoder(t.mime)) {
+                deselectPlayerAudio();
+                startAudioFallback(t);
+                scheduleHide();
+                return;
+            }
+            if (isDtsCodec(t.mime) && !hasAudioDecoder(t.mime)) {
+                deselectPlayerAudio();
+                showUnsupportedAudio(t.mime);
+                scheduleHide();
+                return;
+            }
+            boolean ok = false;
+            if (which < playerTracks.size() && player != null && prepared) {
+                try { player.selectTrack(playerTracks.get(which)); ok = true; }
+                catch (Exception ignored) {}
+            }
+            if (!ok) startAudioFallback(t);
+            scheduleHide();
+        });
+    }
+
+    private void startAudioFallback(TrackProbe t) {
+        if (t == null || uris.isEmpty() || player == null) return;
+        stopAudioFallback();
+        fallbackExtractorTrack = t.index;
+        audioFallback = new AudioFallback(uris.get(index), t, player);
+        audioFallback.start();
+    }
+
+    private void stopAudioFallback() {
+        if (audioFallback != null) {
+            audioFallback.stopFallback();
+            audioFallback = null;
+        }
+        fallbackExtractorTrack = -1;
+    }
+
+    private void showUnsupportedAudio(String mime) {
+        if (isFinishing() || audioNoticeShown) return;
+        audioNoticeShown = true;
+        try {
+            showColored(new AlertDialog.Builder(this).setTitle("Audio no compatible")
+                    .setMessage("El vídeo se ve, pero su sonido viene en "
+                            + codecName(mime) + " y este teléfono no lo "
+                            + "puede decodificar en esta app, por eso no "
+                            + "se escucha. En Detalles queda el códec "
+                            + "exacto para reportarlo.")
+                    .setNegativeButton("Seguir sin sonido", null)
+                    .setPositiveButton("Abrir con otro reproductor",
+                            (d, w) -> openWithOther()).create());
+        } catch (Exception ignored) {}
+    }
+
+    /** Decodifica aparte una pista que MediaPlayer no seleccionó
+     *  (p.ej. AC-3/E-AC-3/ALAC/Opus si el teléfono trae decodificador)
+     *  y la sincroniza a grandes rasgos con la posición del vídeo.
+     *  Solo corre en ese caso; el audio normal no se toca. */
+    private class AudioFallback extends Thread {
+        private final String uri;
+        private final TrackProbe probe;
+        private final MediaPlayer owner;
+        volatile boolean stopped = false;
+        AudioFallback(String uri, TrackProbe probe, MediaPlayer owner) {
+            super("audio-fallback");
+            this.uri = uri; this.probe = probe; this.owner = owner;
+        }
+        void stopFallback() { stopped = true; interrupt(); }
+        @Override public void run() {
+            MediaExtractor ex = null;
+            MediaCodec codec = null;
+            AudioTrack track = null;
+            try {
+                ex = new MediaExtractor();
+                ex.setDataSource(PlayerActivity.this, Uri.parse(uri), null);
+                ex.selectTrack(probe.index);
+                MediaFormat format = ex.getTrackFormat(probe.index);
+                // v56: decodificador exacto para el formato (DTS/
+                // AC-3/E-AC-3 traen csd en el MediaFormat del MKV);
+                // createDecoderByType a secas puede dar uno que no
+                // acepta esa configuración.
+                String decName = null;
+                try {
+                    decName = new MediaCodecList(
+                            MediaCodecList.REGULAR_CODECS)
+                            .findDecoderForFormat(format);
+                } catch (Exception ignored) {}
+                if (decName != null) codec = MediaCodec.createByCodecName(decName);
+                else codec = MediaCodec.createDecoderByType(probe.mime);
+                codec.configure(format, null, null, 0);
+                codec.start();
+                int pos = 0;
+                try { pos = owner.getCurrentPosition(); } catch (Exception ignored) {}
+                ex.seekTo(pos * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                boolean inputDone = false;
+                int outChans = 2;
+                int outEncoding = android.media.AudioFormat.ENCODING_PCM_16BIT;
+                long lastPtsMs = -1;
+                byte[] pending = null;
+                int pendingOff = 0;
+                while (!stopped && player == owner) {
+                    boolean playing = false;
+                    int cur = -1;
+                    try { playing = owner.isPlaying(); cur = owner.getCurrentPosition(); }
+                    catch (Exception ignored) { break; }
+                    if (!playing) {
+                        if (track != null) { try { track.pause(); } catch (Exception ignored) {} }
+                        Thread.sleep(120);
+                        continue;
+                    }
+                    if (track != null) {
+                        try {
+                            track.setPlaybackParams(new PlaybackParams().setSpeed(speed));
+                            track.play();
+                        } catch (Exception ignored) {}
+                    }
+                    if (cur >= 0 && lastPtsMs >= 0
+                            && Math.abs(cur - lastPtsMs) > 2500) {
+                        ex.seekTo(cur * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                        try { codec.flush(); } catch (Exception ignored) {}
+                        if (track != null) {
+                            try { track.pause(); track.flush(); track.play(); }
+                            catch (Exception ignored) {}
+                        }
+                        pending = null; pendingOff = 0; inputDone = false;
+                        lastPtsMs = cur;
+                        continue;
+                    }
+                    if (pending != null && track != null) {
+                        int written = track.write(pending, pendingOff,
+                                pending.length - pendingOff,
+                                AudioTrack.WRITE_NON_BLOCKING);
+                        if (written > 0) pendingOff += written;
+                        if (pendingOff >= pending.length) { pending = null; pendingOff = 0; }
+                        else { Thread.sleep(15); continue; }
+                    }
+                    if (!inputDone) {
+                        int inIdx = codec.dequeueInputBuffer(10000);
+                        if (inIdx >= 0) {
+                            java.nio.ByteBuffer in = codec.getInputBuffer(inIdx);
+                            int size = in == null ? -1 : ex.readSampleData(in, 0);
+                            if (size < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone = true;
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, size,
+                                        ex.getSampleTime(), 0);
+                                ex.advance();
+                            }
+                        }
+                    }
+                    int outIdx = codec.dequeueOutputBuffer(info, 10000);
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat out = codec.getOutputFormat();
+                        int rate = out.containsKey(MediaFormat.KEY_SAMPLE_RATE)
+                                ? out.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                                : Math.max(8000, probe.sampleRate);
+                        int chans = out.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+                                ? out.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                                : Math.max(1, probe.channels);
+                        outChans = chans;
+                        try {
+                            if (out.containsKey(MediaFormat.KEY_PCM_ENCODING))
+                                outEncoding = out.getInteger(
+                                        MediaFormat.KEY_PCM_ENCODING);
+                        } catch (Exception ignored) {}
+                        if (track != null) {
+                            try { track.pause(); track.flush(); track.release(); }
+                            catch (Exception ignored) {}
+                        }
+                        int mask = chans >= 2
+                                ? android.media.AudioFormat.CHANNEL_OUT_STEREO
+                                : android.media.AudioFormat.CHANNEL_OUT_MONO;
+                        int minBuf = AudioTrack.getMinBufferSize(rate, mask,
+                                android.media.AudioFormat.ENCODING_PCM_16BIT);
+                        track = new AudioTrack.Builder()
+                                .setAudioAttributes(new AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                        .build())
+                                .setAudioFormat(new android.media.AudioFormat.Builder()
+                                        .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                                        .setSampleRate(rate)
+                                        .setChannelMask(mask).build())
+                                .setBufferSizeInBytes(Math.max(minBuf, rate))
+                                .setTransferMode(AudioTrack.MODE_STREAM)
+                                .build();
+                        try {
+                            track.setPlaybackParams(new PlaybackParams().setSpeed(speed));
+                            track.play();
+                        } catch (Exception ignored) {}
+                    } else if (outIdx >= 0) {
+                        if (info.size > 0 && track != null) {
+                            java.nio.ByteBuffer out = codec.getOutputBuffer(outIdx);
+                            if (out != null) {
+                                byte[] raw = new byte[info.size];
+                                out.position(info.offset);
+                                out.limit(info.offset + info.size);
+                                out.get(raw);
+                                // v56: 5.1/7.1 o PCM float -> estéreo
+                                // PCM16, si no el AudioTrack estéreo
+                                // reproduce los canales entrelazados
+                                // como ruido/velocidad rara.
+                                pending = downmixToStereo(raw, outChans,
+                                        outEncoding);
+                                pendingOff = 0;
+                                lastPtsMs = info.presentationTimeUs / 1000;
+                            }
+                        }
+                        boolean eos = (info.flags
+                                & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                        codec.releaseOutputBuffer(outIdx, false);
+                        if (eos) break;
+                    }
                 }
             } catch (Exception e) {
-                Toast.makeText(this, "No se pudo cambiar el subtítulo",
-                        Toast.LENGTH_SHORT).show();
+                if (!stopped && player == owner)
+                    ui.post(() -> showUnsupportedAudio(probe.mime));
+            } finally {
+                if (track != null) {
+                    try { track.pause(); track.flush(); track.stop(); track.release(); }
+                    catch (Exception ignored) {}
+                }
+                if (codec != null) {
+                    try { codec.stop(); } catch (Exception ignored) {}
+                    try { codec.release(); } catch (Exception ignored) {}
+                }
+                if (ex != null) { try { ex.release(); } catch (Exception ignored) {} }
             }
-        });
+        }
+    }
+
+    /** v56: mezcla PCM multicanal (5.1/7.1 de DTS/AC-3) o float a
+     *  estéreo PCM16 para el AudioTrack. Orden típico FL FR FC LFE
+     *  BL BR (SL SR en 7.1 se suman a su lado). */
+    private static byte[] downmixToStereo(byte[] in, int chans, int encoding) {
+        boolean isFloat = encoding
+                == android.media.AudioFormat.ENCODING_PCM_FLOAT;
+        if (chans <= 2 && !isFloat) return in;
+        int bps = isFloat ? 4 : 2;
+        int frame = Math.max(1, chans) * bps;
+        int frames = in.length / frame;
+        if (frames <= 0) return in;
+        java.nio.ByteBuffer src = java.nio.ByteBuffer.wrap(in)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        byte[] out = new byte[frames * 4];
+        java.nio.ByteBuffer dst = java.nio.ByteBuffer.wrap(out)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < frames; i++) {
+            float[] s = new float[Math.max(1, chans)];
+            for (int c = 0; c < chans; c++) {
+                int off = i * frame + c * bps;
+                s[c] = isFloat ? src.getFloat(off)
+                        : src.getShort(off) / 32768f;
+            }
+            float l = s[0], r = chans > 1 ? s[1] : s[0];
+            if (chans > 2) { l += 0.7f * s[2]; r += 0.7f * s[2]; }
+            if (chans > 5) { l += 0.5f * s[4]; r += 0.5f * s[5]; }
+            if (chans > 7) { l += 0.4f * s[6]; r += 0.4f * s[7]; }
+            dst.putShort((short) (Math.max(-1f, Math.min(1f, l)) * 32767));
+            dst.putShort((short) (Math.max(-1f, Math.min(1f, r)) * 32767));
+        }
+        return out;
     }
 
     private void detailsDialog() {
@@ -2639,14 +3629,18 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(14), dp(20), dp(14));
-        String[] lines = {
-                "Título: " + titles.get(index),
-                "Día y hora: " + fecha,
-                "Tipo: " + tipo,
-                "Duración: " + dur,
-                "Resolución: " + resW + "x" + resH,
-                "Tamaño: " + tamano,
-                "Ruta: " + ruta};
+        if (probeTracks.isEmpty() && !uris.isEmpty())
+            probeTracks = probeUriSync(uris.get(index));
+        List<String> lineList = new ArrayList<>();
+        lineList.add("Título: " + titles.get(index));
+        lineList.add("Día y hora: " + fecha);
+        lineList.add("Tipo: " + tipo);
+        lineList.add("Duración: " + dur);
+        lineList.add("Resolución: " + resW + "x" + resH);
+        lineList.add("Tamaño: " + tamano);
+        lineList.addAll(codecDetailLines());
+        lineList.add("Ruta: " + ruta);
+        String[] lines = lineList.toArray(new String[0]);
         for (String line : lines) {
             TextView tv = text(line, 20, 0xFF212121); // v28 más grande (recolor: Gothik turquesa)
             tv.setPadding(0, dp(2), 0, dp(2));

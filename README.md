@@ -1,3 +1,6 @@
+
+## v50 (2026-12-29)
+Sin recuadro central al cambiar velocidad (solo etiqueta − x1.0 +). Favoritos compartidos con la Galería v46 vía su FavoritesProvider (solo Galería/Reproductor, URI canónica); opción Favoritos en el desplegable verde: videos favoritos y, en vista Carpeta, álbumes con favoritos. Sin subir a GitHub.
 ## v46 restaurada (2026-12-29)
 
 La v45 Android 10+ se cerraba al abrir en Android 16; v46 restaura el código v44 (minSdk 33, Android 13-16) sin la capa Compat. Pendiente prueba de Tadeo.
@@ -842,3 +845,129 @@ visuales ni de comportamiento en Android 13/16.
 - APK en el repo: `releases/ReproductorVideoLG-v45.apk.b64`
   (decodificar con `base64 -d`). SHA-256 en `releases/README.md`.
 - Android 10-12 sin probar en dispositivo (Tadeo prueba 13 y 16).
+
+## v47.0
+Fundido de interfaz sin trabón: insets reservados estables (la barra amarilla ya no se reacomoda al aparecer/desaparecer la navegación) y un solo animador para todas las barras. Misma transición (120ms vertical, 250ms horizontal). No subida a GitHub.
+
+## v48.0 — panel inferior completo al instante, sin recorte (repetición)
+Tadeo: sigue igual, se ve trabado y no se ve completo (video
+2026-12-29). En su video la bola verde se ve cortada a la mitad
+exacto en la orilla del panel rojo. Causa: en v47 el panel
+inferior fundía con alpha + LAYER_TYPE_HARDWARE; la capa de
+hardware recorta todo lo que sobresale de los límites de la vista,
+y la línea amarilla/roja y la bola van con margen superior
+negativo sobre la orilla del panel (v40), así que quedaban
+recortadas durante y tras la transición.
+Arreglo distinto: el panel inferior (con la barra de nivel) ya no
+entra al fundido: aparece/desaparece COMPLETO al instante, alpha
+siempre 1, sin capa de hardware y sin translation (auditado: no
+hay translationY en PlayerActivity). Solo funden la barra
+superior, captura y velocidad (120ms vertical / 250ms horizontal,
+como antes), también sin capas de hardware, desde el alpha actual
+y con estado final forzado (alpha destino, visibilidad) solo por
+el animador vigente. Insets estables de v47 se conservan.
+Seek < >/deslizar/barra sin cambio. No subida a GitHub.
+
+## v49.0 — opciones de menú en Vampire Wars
+Tadeo (foto 2026-12-29, menú verde con Abrir/Ocultar álbum/
+Eliminar carpeta en fuente por defecto): cambiar esa fuente por
+la última que mandó, no Olde English = Vampire_Wars.ttf.
+- Opciones de menú/diálogo en Vampire Wars, rojo oscuro sin
+  contorno, mismo tamaño: desplegables de la lista (Videos/
+  Carpetas/Recientes, Cuadrícula/Lista/Carpeta, Título/Fecha/
+  Tamaño/Tipo), Ocultar álbumes, presión larga en video/carpeta,
+  Detalles/Eliminar, y en el reproductor menú ⋮, Proporción,
+  Subtítulo, Velocidad, Ajustes, Brillo y errores.
+- Causa de la foto: las filas de AlertDialog.setItems las crea
+  el ListView después de show() y el recoloreo no las alcanzaba;
+  ahora showColored recolorea otra vez tras el layout (y a los
+  80ms), agrandando el texto una sola vez (tag de guarda).
+- Títulos como ya se veían (Olde English): título de diálogo,
+  cabeceras Ocultar álbumes/Proporción/Ajustes/Detalles/Brillo y
+  demás menús con título; título del video y números verdes sin
+  cambio. Vampire Wars trae acentos/ñ; ✓/●/○ caen a la fuente
+  del sistema.
+- Sin cambios en seek/barra/interfaz v48. No subida a GitHub.
+
+## v51.0 — Favoritos verde, Olde English vista/orden, sync
+- Favoritos sigue en desplegable Videos (verde): Videos/Carpetas/Recientes/Favoritos/Ocultar/Mostrar; vista Carpeta muestra álbumes con favoritos.
+- Solo desplegables vista (Cuadrícula/Lista/Carpeta) y orden (Título/Fecha/Tamaño/Tipo) en Olde English; demás menús Vampire Wars.
+- Causa sync: canonicalFav revisaba segmento -2 ("media") en vez de -3 ("video/images"), así URI external_primary del reproductor no coincidía con external de Galería. Corregido en ambas; favoritos viejos se canonicalizan al leer. Sin GitHub.
+
+## v52.0 (2026-12-29)
+- **Favoritos en el recuadro verde de vista**: Cuadrícula / Lista / Carpeta / **Favoritos** (además del desplegable Videos). Muestra álbumes con favoritos; tocar uno muestra sus vídeos.
+- Sincronización de ★ con Galería por tres vías: proveedor, broadcast explícito a `FavoritesReceiver` y archivo compartido `Download/LGApps/favoritos.txt` (MediaStore). Al abrir el Reproductor reenvía todos los favoritos conocidos.
+- Vista/orden en Olde English; demás menús Vampire Wars. Sin subir a GitHub.
+
+## v53.0 (2026-12-29)
+- Videos copiados por PC a Pictures/<carpeta>/<subcarpeta> no aparecían
+  (ni en Recientes): no estaban indexados en MediaStore.Video; la
+  consulta nunca excluyó subcarpetas. Al cargar se pide escaneo
+  (MediaScannerConnection) de Pictures/Movies/DCIM/Download (máx. 1/min)
+  y al terminar se recarga una vez. Respaldo MediaStore.Files
+  (media_type/mime/extensión video, Pictures/Movies/DCIM/Download
+  anidado, MATCH_PENDING incluido) con URI Files. Recientes/Fecha usa
+  max(DATE_MODIFIED, DATE_ADDED): copiar por PC conserva fecha vieja.
+- Recuadro Videos/Carpetas/Recientes/Favoritos/Ocultar/Mostrar en
+  Olde English (como vista/orden). Sin subir a GitHub.
+
+## v54.0 (2026-12-29) — audio de grabaciones de iPhone
+- Tadeo: unos MP4 grabados con iPhone se ven pero no se escuchan;
+  los demás sí. No puede enviar muestra. Galería no se tocó.
+- Detalles (lista y reproductor) muestra pistas totales
+  (video/audio), códec de video y de audio con nombre y mime
+  (H.264/HEVC, AAC, AC-3/E-AC-3, ALAC, Opus...), canales, Hz y
+  kbps; si el archivo no trae pista de audio lo dice tal cual.
+- Selección de audio: al abrir elige la mejor pista (AAC primero;
+  a igualdad más canales/muestreo y la última). Menú ⋮ nuevo
+  apartado Audio para cambiar de pista si trae varias.
+- Si MediaPlayer no selecciona ninguna pista pero el archivo sí
+  trae audio, se intenta decodificar aparte con
+  MediaCodec+AudioTrack sincronizado con la posición (solo en ese
+  caso; el audio normal no se toca). Si el teléfono no trae
+  decodificador para ese códec, diálogo claro nombrándolo en vez
+  de silencio, con opción de abrir con otro reproductor.
+- Sin subir a GitHub.
+
+## v55.0 (2026-12-29) — menú ⋮ Olde English, subtítulos ES/EN
+- Recuadro del menú ⋮ dentro del video (Proporción de pantalla /
+  Subtítulo / Audio / Compartir / Ajustes / Detalles) en
+  Olde English; demás menús siguen en Vampire Wars.
+- Subtítulo: Automático (español/inglés) / Español / Inglés /
+  Apagado, guardado para todos los videos. Automático detecta el
+  idioma del audio y pone el otro (audio inglés -> español,
+  audio español -> inglés), con respaldo a la pista disponible.
+- Fuentes: pista de subtítulos integrada (timed text) o archivo
+  externo .srt/.vtt con el mismo nombre del video en su carpeta
+  (variantes .es/.esp/.en/.eng), buscado por archivo físico y
+  MediaStore.Files. Estilo película: Olde English mediano (24sp),
+  amarillo con contorno negro, abajo al centro sobre el panel.
+- Sin reconocimiento de voz: si el video no trae pista ni
+  archivo .srt/.vtt, aviso claro; no se inventan subtítulos.
+- Galería no se tocó. Sin subir a GitHub.
+
+## v56.0 (2026-12-29) — sin Subtítulo, audio MKV DTS/AC-3
+- Tadeo: dejarlo sin opción de subtítulos y quitarla del recuadro
+  ⋮; la letra de ese recuadro en Olde English. No puede enviar el
+  video sin sonido (muy pesado), pero recuerda que lo grabó de un
+  .mkv: audio probablemente DTS/AC-3.
+- Menú ⋮: Proporción de pantalla / Audio / Compartir / Ajustes /
+  Detalles (sin Subtítulo; Audio se queda). Todas las filas en
+  Olde English (verificado: menuDialog oldeRows=true aplica la
+  fuente a cada fila). Subtítulos forzados apagados: no se carga
+  .srt/.vtt ni pista integrada, y se quitó el diálogo Subtítulo.
+- Audio MKV reforzado: antes el fallback MediaCodec solo entraba
+  si MediaPlayer no seleccionaba ninguna pista; en DTS/AC-3 puede
+  seleccionarla y quedarse mudo. Ahora si la pista es DTS/DTS-HD/
+  TrueHD/AC-3/E-AC-3 y el teléfono trae decodificador
+  (MediaCodecList.findDecoderForFormat), se deselecciona el audio
+  de MediaPlayer y se decodifica aparte con el decodificador
+  exacto para el formato (csd del MKV), con mezcla 5.1/7.1 o PCM
+  float a estéreo PCM16. Igual al elegir la pista en Audio.
+- Si es DTS/TrueHD y el teléfono NO trae decodificador: aviso
+  claro nombrando el códec (con opción de otro reproductor) en
+  vez de silencio. AC-3/E-AC-3 sin decodificador listado se deja
+  a MediaPlayer (algunos fabricantes lo decodifican).
+- Detalles nombra DTS/DTS-HD/TrueHD/PCM y, en códecs surround,
+  si el teléfono trae decodificador o no.
+- Galería no se tocó. Sin subir a GitHub.

@@ -1,18 +1,16 @@
-# APK v46 (restaurada)
+# APK v56
 
-La v45 (Android 10+) se cerraba al abrir en Android 16. La v46
-restaura el código de la v44 que sí funcionaba (Android 13+,
-minSdk 33), solo con número de versión nuevo.
+Versión final de Reproductor de Video LG (Android 13 a 16, minSdk 33 / targetSdk 36).
 
-El APK va codificado en base64: [`ReproductorVideoLG-v46.apk.b64`](ReproductorVideoLG-v46.apk.b64)
+El APK va codificado en base64: [`ReproductorVideoLG-v56.apk.b64`](ReproductorVideoLG-v56.apk.b64)
 
 Descarga directa del archivo codificado:
-https://raw.githubusercontent.com/creepyaea/Reproductor-de-Video-LG/main/releases/ReproductorVideoLG-v46.apk.b64
+https://raw.githubusercontent.com/creepyaea/Reproductor-de-Video-LG/main/releases/ReproductorVideoLG-v56.apk.b64
 
 ```sh
-base64 -d ReproductorVideoLG-v46.apk.b64 > ReproductorVideoLG.apk
+base64 -d ReproductorVideoLG-v56.apk.b64 > ReproductorVideoLG.apk
 ```
 
-- Tamaño: 792926 bytes
-- SHA-256: `867c96d8149191a1c667b3f3289ca37782b8d520638f93302184c9eaa6eb1f42`
+- Tamaño: 813406 bytes
+- SHA-256: `7c147356cfcbf8c865427d7e7d6a865b64eb825eec1096fa1fab64022fb688ab`
 - Compatibilidad: Android 13 (API 33) a Android 16 (API 36).

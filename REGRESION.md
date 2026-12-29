@@ -407,3 +407,116 @@ Marcar cerrado solo cuando Tadeo lo confirme en su Redmi.
       pantalla por pantalla, barras sin tapar controles.
 - [ ] Android 17+: sin garantía hasta que exista y se pruebe;
       targetSdk 36.
+
+## v47 (2026-12-29) — fundido de interfaz sin trabón
+- Causa: al mostrar/esconder la navegación con la interfaz cambiaban los insets y el panel inferior (barra amarilla) se reacomodaba a mitad del fundido; además había un animador de alpha por barra y el alpha se reiniciaba a 0.
+- Arreglo: insets reservados = máximo visto por orientación (sin reacomodo durante el fade; se reinician al girar), UN solo ValueAnimator para todas las barras desde el alpha actual, capa de hardware durante la animación. Transición conservada (120ms vertical / 250ms horizontal).
+- Sin subir a GitHub (pedido de Tadeo). Probar: tocar mostrar/esconder varias veces seguidas en ambas orientaciones, auto-ocultado, < > y deslizar.
+
+## v48 (2026-12-29) — panel inferior completo, sin recorte (repetición)
+- Causa: capa de hardware del fundido v47 recortaba la línea y la
+  bola que sobresalen sobre la orilla del panel (bola cortada a la
+  mitad en el video de Tadeo).
+- Arreglo: panel inferior fuera del fundido, aparece/desaparece
+  completo al instante (alpha 1, sin capa, sin translation); solo
+  funden superior/captura/velocidad sin capas de hardware.
+- [ ] Tocar mostrar/esconder varias veces seguidas en vertical y
+      horizontal: panel y barra amarilla completos al instante,
+      bola verde entera sobre la orilla, sin trabón ni recorte.
+- [ ] Auto-ocultado 3.5s igual; tocar a mitad del fundido de las
+      otras barras no reinicia ni deja alpha a medias.
+- [ ] Confirmadas: < > ±5s, deslizar, barra como v42, siguiente
+      del álbum, proporción guardada, velocidad − verde/+ naranja.
+- Sin subir a GitHub (pedido de Tadeo).
+
+## v49 (2026-12-29) — opciones de menú en Vampire Wars
+- Pedido: la fuente de las opciones (foto: Abrir/Ocultar álbum/
+  Eliminar carpeta en fuente por defecto sobre verde) por la
+  última que mandó Tadeo, no Olde English = Vampire_Wars.ttf.
+- Causa de la foto: filas de setItems creadas tras show(), fuera
+  del recoloreo; ahora recoloreo tras layout + 80ms, tamaño
+  agrandado una sola vez.
+- Alcance: todas las opciones de menú/diálogo en lista y
+  reproductor, rojo oscuro sin contorno, mismo tamaño. Títulos
+  se quedan en Olde English como ya se veían.
+- [ ] Presión larga en carpeta: Abrir/Ocultar álbum/Eliminar
+      carpeta en Vampire Wars rojo oscuro legible, título igual.
+- [ ] Presión larga en video y desplegables Videos/vista/orden.
+- [ ] Menú ⋮ del reproductor y Proporción/Subtítulo/Velocidad/
+      Ajustes/Brillo: opciones Vampire Wars, títulos igual.
+- [ ] Confirmadas: panel inferior completo al instante (v48),
+      < > ±5s, deslizar, barra como v42, siguiente del álbum.
+- Sin subir a GitHub (pedido de Tadeo, sigue vigente).
+
+## v50 (2026-12-29) — sin recuadro de velocidad + Favoritos compartidos
+- Pedido: quitar el cuadro central 1.75/1.00 al cambiar velocidad
+  (estorba en medio); la estrella debe guardarse en Favoritos de
+  la Galería; opción Favoritos en el desplegable verde con
+  álbumes y videos.
+- Causa estrella: guardaba un booleano local por hash, no
+  aparecía en ningún lugar. Ahora favoritos compartidos vía
+  FavoritesProvider de la Galería v46 (solo Galería/Reproductor),
+  URI canónica external; sin Galería, conjunto local migrable.
+- Favoritos (scope 3): lista/cuadrícula de videos favoritos;
+  vista Carpeta = álbumes con favoritos; retroceso regresa a
+  Favoritos. Ocultar álbumes se movió un lugar en el menú.
+- [ ] Cambiar velocidad −/+ y desde diálogo: SIN recuadro central,
+      solo cambia la etiqueta − x1.0 +.
+- [ ] ★ en un video → aparece en Galería → Favoritos y en
+      Reproductor → Favoritos; quitar ★ lo quita de ambos.
+- [ ] Favoritos en vista Carpeta: álbumes con favoritos, abrir
+      uno muestra solo sus favoritos, retroceso vuelve a Favoritos.
+- [ ] Confirmadas: panel inferior completo (v48), menús Vampire
+      Wars (v49), < > ±5s, deslizar, barra como v42, siguiente
+      del álbum, proporción guardada.
+- Sin subir a GitHub (pedido de Tadeo, sigue vigente).
+
+## v51
+- [ ] Desplegable Videos muestra Favoritos; Favoritos lista y Carpeta álbumes.
+- [ ] Vista/orden Olde English; Videos y demás menús Vampire Wars.
+- [ ] ★ reproductor aparece en Galería Favoritos y viceversa.
+
+## v52
+- [ ] Recuadro vista: Cuadrícula/Lista/Carpeta/Favoritos, ✓ en Favoritos al estar ahí; álbumes favoritos y vídeos dentro.
+- [ ] ★ en reproductor aparece en Galería → Favoritos (instalar Galería v48).
+- [ ] Confirmadas: panel inferior completo, < > ±5 s, deslizar, barra v42, siguiente del álbum.
+
+## v53
+- [ ] Carpeta PC en Pictures con 2 subcarpetas: abrir app, esperar
+  segundos (escaneo+recarga), aparecen en Carpetas y Recientes.
+- [ ] Recuadro Videos/... en Olde English; vista/orden igual.
+- [ ] Favoritos sync, < > ±5s, deslizar, siguiente del álbum.
+
+## v54 (2026-12-29) — audio iPhone sin sonido
+- [ ] Video iPhone que no se oía: abrir y escuchar; si sigue sin
+      sonido, Detalles y reportar Pistas/Códec de audio exactos.
+- [ ] Menú ⋮ → Audio: si trae varias pistas, cambiar y oír cuál suena.
+- [ ] Video normal con AAC: sonido igual que v53, sin eco/duplicado.
+- [ ] Confirmadas: < > ±5s, deslizar, barra v42, panel inferior
+      completo, Favoritos, siguiente del álbum, proporción guardada.
+- Galería no se tocó. Sin subir a GitHub.
+
+## v55 (2026-12-29) — menú ⋮ Olde English, subtítulos ES/EN
+- [ ] Menú ⋮ en el video: opciones en Olde English; submenús y
+      demás menús como antes (Vampire Wars).
+- [ ] Video con subtítulos integrados ES/EN: Automático según
+      idioma del audio; Español/Inglés fuerzan; Apagado los quita.
+- [ ] Video con .srt/.vtt del mismo nombre en su carpeta:
+      subtítulos amarillos Olde English con contorno negro,
+      abajo al centro, sincronizados tras buscar con < >.
+- [ ] Video sin subtítulos: aviso claro, sin texto inventado.
+- [ ] Confirmadas: < > ±5s, deslizar, barra v42, panel inferior
+      completo, Favoritos, siguiente del álbum, audio v54.
+- Galería no se tocó. Sin subir a GitHub.
+
+## v56 (2026-12-29) — sin Subtítulo, audio MKV
+- [ ] Menú ⋮ en el video: Proporción/Audio/Compartir/Ajustes/
+      Detalles, SIN Subtítulo, todas en Olde English.
+- [ ] Video grabado de MKV que no se oía: abrir y escuchar
+      (DTS/AC-3 decodificado aparte si el teléfono trae
+      decodificador); si no, aviso claro con el códec y Detalles
+      dice códec + decodificador sí/no.
+- [ ] Video normal AAC: sonido igual, sin eco (fallback no entra).
+- [ ] Confirmadas: < > ±5s, deslizar, barra v42, panel inferior
+      completo, Favoritos, siguiente del álbum.
+- Galería no se tocó. Sin subir a GitHub.

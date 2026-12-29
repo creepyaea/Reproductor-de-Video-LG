@@ -15,6 +15,8 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -68,7 +70,7 @@ public class MainActivity extends Activity {
 
     private List<Videos.Item> all = new ArrayList<>();
     private List<Videos.Item> shown = new ArrayList<>();
-    private int scope = 0;          // 0 Videos(todos) 1 Carpetas 2 Recientes
+    private int scope = 0;          // 0 Videos 1 Carpetas 2 Recientes 3 Favoritos
     private int viewMode = 1;       // 0 Cuadrícula 1 Lista 2 Carpeta
     private int sort = 0;           // 0 Título 1 Fecha 2 Tamaño 3 Tipo
     private String openFolder = null;
@@ -79,7 +81,7 @@ public class MainActivity extends Activity {
     private final Set<Long> selected = new HashSet<>();
     private Typeface olde;
     private Typeface branda;        // v21: fuente de los títulos externos
-    private Typeface gothik;        // v28: fuente de opciones de menú
+    private Typeface gothik;        // v49: Vampire Wars en opciones de menú
     private int internalUsedPct = -1; // v21: % usado del almacenamiento interno
 
     private FrameLayout rootFrame;
@@ -102,7 +104,10 @@ public class MainActivity extends Activity {
         catch (Exception e) { olde = Typeface.DEFAULT; }
         try { branda = Typeface.createFromAsset(getAssets(), "fonts/Branda.ttf"); }
         catch (Exception e) { branda = Typeface.DEFAULT; }
-        try { gothik = Typeface.createFromAsset(getAssets(), "fonts/OldeEnglish.ttf"); } // v34 de vuelta a Olde English
+        // v49: opciones de menú/diálogo en Vampire Wars (la última
+        // fuente que mandó Tadeo; no Olde English). Títulos se quedan
+        // en Olde English como ya se veían.
+        try { gothik = Typeface.createFromAsset(getAssets(), "fonts/Vampire_Wars.ttf"); }
         catch (Exception e) { gothik = olde; }
         updateInternalUsedPct(); // v21
         SharedPreferences p = prefs();
@@ -117,6 +122,8 @@ public class MainActivity extends Activity {
         // (por eso retroceso en selección salía). Se registra aquí.
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         ensurePermission();
+        Videos.syncFavorites(this); // v52
+        Videos.onScanDone = () -> { if (hasPermission()) reload(); }; // v53
     }
 
     @Override protected void onResume() {
@@ -363,8 +370,8 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    /** v28: opción de menú en Gothik Steel, turquesa con contorno
-     *  negro muy delgado, sobre verde/azul rey/rosa. */
+    /** v49: opción de menú en Vampire Wars, rojo oscuro sin
+     *  contorno, sobre verde/azul rey/rosa. */
     private TextView menuText(String txt, int sp) {
         OutlineTextView t = new OutlineTextView();
         t.outlineColor = Videos.MENU_OUTLINE_RED;
@@ -507,7 +514,7 @@ public class MainActivity extends Activity {
     private void updateSpinnerLabel() {
         if (spinnerLabel == null) return;
         spinnerLabel.setText(openFolder != null ? folderNameOf(openFolder)
-                : scope == 2 ? "Recientes" : scope == 1 ? "Carpetas" : "Videos");
+                : scope == 3 ? "Favoritos" : scope == 2 ? "Recientes" : scope == 1 ? "Carpetas" : "Videos");
     }
 
     private static String folderNameOf(String key) {
@@ -549,6 +556,11 @@ public class MainActivity extends Activity {
     // ---------- menús blancos Olde English ----------
     private void showPopup(View anchor, String[] items, int checkedIdx,
                            java.util.function.IntConsumer onPick) {
+        showPopup(anchor, items, checkedIdx, onPick, false);
+    }
+    // v51: solo vista/orden en Olde English; demás menús Vampire Wars
+    private void showPopup(View anchor, String[] items, int checkedIdx,
+                           java.util.function.IntConsumer onPick, boolean oldeFont) {
         // v27: cada menú que se abre cambia el fondo en ciclo
         // verde -> azul rey -> rosa
         int menuBg = Videos.nextMenuColor();
@@ -567,6 +579,7 @@ public class MainActivity extends Activity {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(28), 0, dp(20), 0);
             TextView t = menuText(items[i], 31); // v28 más grande
+            if (oldeFont) t.setTypeface(olde);
             row.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
             if (i == checkedIdx) {
                 TextView check = menuText("✓", 30);
@@ -589,11 +602,11 @@ public class MainActivity extends Activity {
 
     private void showScopeMenu(View anchor) {
         // v27: Ocultar álbumes + Mostrar álbumes ocultos, como la Galería
-        String[] items = {"Videos", "Carpetas", "Recientes", "Ocultar álbumes",
+        String[] items = {"Videos", "Carpetas", "Recientes", "Favoritos", "Ocultar álbumes",
                 showHidden ? "Ocultar álbumes ocultos" : "Mostrar álbumes ocultos"};
         showPopup(anchor, items, scope, idx -> {
-            if (idx == 3) { hideAlbumsDialog(); return; }
-            if (idx == 4) {
+            if (idx == 4) { hideAlbumsDialog(); return; }
+            if (idx == 5) {
                 if (hiddenFolders.isEmpty() && !showHidden) {
                     toast("No hay álbumes ocultos.");
                     return;
@@ -610,7 +623,7 @@ public class MainActivity extends Activity {
             else if (viewMode == 2) viewMode = 1;
             prefs().edit().putInt("viewMode", viewMode).apply();
             animateBody = true; buildTopBar(); render();
-        });
+        }, true); // v53: este recuadro también en Olde English
     }
 
     /** v27: ¿este vídeo pertenece a un álbum oculto (y no se muestran)? */
@@ -646,6 +659,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(bg);
         TextView head = menuText("Ocultar álbumes", 33);
+        head.setTypeface(olde); // v49: título como ya se veía
         head.setBackgroundColor(Videos.shade(bg, 0.78f));
         head.setPadding(dp(22), dp(14), dp(22), dp(14));
         box.addView(head, new LinearLayout.LayoutParams(-1, -2));
@@ -728,22 +742,43 @@ public class MainActivity extends Activity {
         if (d.getWindow() != null) {
             d.getWindow().setBackgroundDrawable(
                     new android.graphics.drawable.ColorDrawable(bg));
-            recolorTree(d.getWindow().getDecorView(), bg, fg);
+            View decor = d.getWindow().getDecorView();
+            recolorTree(decor, bg, fg);
+            // v49: las filas de setItems (Abrir/Ocultar álbum/Eliminar
+            // carpeta, Reproducir/Compartir/...) las crea el ListView
+            // DESPUÉS de show(), por eso quedaban en la fuente por
+            // defecto de la foto de Tadeo. Recolorear otra vez tras el
+            // layout, cuando las filas ya existen.
+            decor.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                        int ol, int ot, int orr, int ob) {
+                    v.removeOnLayoutChangeListener(this);
+                    recolorTree(decor, bg, fg);
+                }
+            });
+            decor.postDelayed(() -> recolorTree(decor, bg, fg), 80);
         }
     }
 
     private void recolorTree(View v, int bg, int fg) {
         if (v instanceof TextView) {
             TextView tv = (TextView) v;
-            tv.setTextColor(Videos.MENU_TEXT_TURQ); // v31 negro
-            tv.setTypeface(gothik);                 // v28 Gothik Steel
+            tv.setTextColor(Videos.MENU_TEXT_TURQ); // v33 rojo oscuro
+            // v49: título del diálogo como ya se veía (Olde English);
+            // opciones y demás textos en Vampire Wars.
+            tv.setTypeface(tv.getId() == android.R.id.title ? olde : gothik);
             if (tv instanceof OutlineTextView) {
                 ((OutlineTextView) tv).outlineRatio = 0f; // v33 sin contorno
             } else {
                 tv.setShadowLayer(0, 0, 0, 0); // v33 sin contorno/sombra
-                float px = tv.getTextSize();
-                if (px > 0) tv.setTextSize(
-                        android.util.TypedValue.COMPLEX_UNIT_PX, px * 1.22f);
+                // v49: agrandar una sola vez aunque se recoloree de
+                // nuevo tras el layout (filas de setItems).
+                if (tv.getTag() == null) {
+                    tv.setTag("recolored");
+                    float px = tv.getTextSize();
+                    if (px > 0) tv.setTextSize(
+                            android.util.TypedValue.COMPLEX_UNIT_PX, px * 1.22f);
+                }
             }
         }
         if (v instanceof ViewGroup) {
@@ -758,13 +793,20 @@ public class MainActivity extends Activity {
     }
 
     private void showViewMenu(View anchor) {
-        showPopup(anchor, new String[]{"Cuadrícula", "Lista", "Carpeta"}, viewMode, idx -> {
-            viewMode = idx;
-            if (idx == 2) { scope = 1; openFolder = null; }
-            else if (scope == 1) scope = 0;
+        // v52: Favoritos EN ESTE recuadro verde (Cuadrícula/Lista/
+        // Carpeta/Favoritos), como pidió Tadeo con la flecha.
+        int checked = scope == 3 ? 3 : viewMode;
+        showPopup(anchor, new String[]{"Cuadrícula", "Lista", "Carpeta", "Favoritos"}, checked, idx -> {
+            if (idx == 3) {
+                scope = 3; openFolder = null; viewMode = 2; // álbumes favoritos; tocar uno muestra sus vídeos
+            } else {
+                viewMode = idx;
+                if (idx == 2) { scope = 1; openFolder = null; }
+                else if (scope == 1 || scope == 3) { scope = 0; openFolder = null; }
+            }
             prefs().edit().putInt("viewMode", viewMode).apply();
             animateBody = true; buildTopBar(); render();
-        });
+        }, true);
     }
 
     private void showSortMenu(View anchor) {
@@ -772,7 +814,7 @@ public class MainActivity extends Activity {
             sort = idx;
             prefs().edit().putInt("sort14", sort).apply();
             animateBody = true; render();
-        });
+        }, true);
     }
 
     // ---------- selección para compartir ----------
@@ -932,8 +974,11 @@ public class MainActivity extends Activity {
         // vista Carpeta (sin carpeta abierta)
         if (viewMode == 2 && openFolder == null && !selecting) {
             Map<String, FolderInfo> map = new LinkedHashMap<>();
+            Set<String> favSet = scope == 3 ? Videos.favorites(this) : null;
             for (Videos.Item it : all) {
                 if (isHiddenItem(it)) continue; // v27 álbum oculto
+                if (favSet != null && !favSet.contains(
+                        Videos.canonicalFav(it.uri().toString()))) continue;
                 // v15: misma carpeta en interno y en SD son álbumes distintos
                 FolderInfo f = map.computeIfAbsent(it.folderKey(), k -> {
                     FolderInfo fi = new FolderInfo();
@@ -945,7 +990,7 @@ public class MainActivity extends Activity {
             }
             List<FolderInfo> folders = new ArrayList<>(map.values());
             applyFolderSort(folders); // v35
-            if (folders.isEmpty()) { showEmpty("No hay carpetas con vídeos"); return; }
+            if (folders.isEmpty()) { showEmpty(scope == 3 ? "Aún no tienes favoritos.\nMarca un vídeo con ★ en el reproductor." : "No hay carpetas con vídeos"); return; }
             ListView lv = new ListView(this);
             lv.setDividerHeight(dp(1));
             lv.setBackgroundColor(APP_BG);
@@ -1008,14 +1053,17 @@ public class MainActivity extends Activity {
             }
             if (sort != 1) applySort(shown);
         } else {
+            Set<String> favSet = scope == 3 ? Videos.favorites(this) : null;
             for (Videos.Item it : all)
                 if (!isHiddenItem(it)
+                        && (favSet == null || favSet.contains(
+                            Videos.canonicalFav(it.uri().toString())))
                         && (openFolder == null || openFolder.equals(it.folderKey())))
                     shown.add(it);
             applySort(shown);
         }
         if (shown.isEmpty()) {
-            showEmpty(scope == 2 ? "Aún no reproduces ningún vídeo" : "No hay vídeos");
+            showEmpty(scope == 3 ? "Aún no tienes favoritos.\nMarca un vídeo con ★ en el reproductor." : scope == 2 ? "Aún no reproduces ningún vídeo" : "No hay vídeos");
             updateSelectionUi();
             return;
         }
@@ -1290,10 +1338,49 @@ public class MainActivity extends Activity {
                 + "\nDuración: " + Videos.fmtTime(it.duration)
                 + "\nResolución: " + it.width + " x " + it.height
                 + "\nTamaño: " + Videos.fmtSize(it.size)
+                + codecLines(it)
                 + "\nRuta: " + it.path + it.name;
         showColored(new AlertDialog.Builder(this)
                 .setTitle("Detalles").setMessage(msg)
                 .setPositiveButton("OK", null).create());
+    }
+
+
+    // v54: códecs/pistas en Detalles (diagnóstico audio iPhone).
+    private String codecLines(Videos.Item it) {
+        StringBuilder sb = new StringBuilder();
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            ex.setDataSource(this, it.uri(), null);
+            int videos = 0, audios = 0;
+            StringBuilder detail = new StringBuilder();
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                MediaFormat f = ex.getTrackFormat(i);
+                String mime = f.containsKey(MediaFormat.KEY_MIME)
+                        ? String.valueOf(f.getString(MediaFormat.KEY_MIME)) : "";
+                if (mime.startsWith("video/")) {
+                    videos++;
+                    detail.append("\nCódec de video: ").append(mime);
+                } else if (mime.startsWith("audio/")) {
+                    audios++;
+                    detail.append("\nCódec de audio: ").append(mime);
+                    try { if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT))
+                        detail.append(", ").append(f.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+                                .append(" canal(es)"); } catch (Exception ignored) {}
+                    try { if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE))
+                        detail.append(", ").append(f.getInteger(MediaFormat.KEY_SAMPLE_RATE))
+                                .append(" Hz"); } catch (Exception ignored) {}
+                }
+            }
+            sb.append("\nPistas: ").append(ex.getTrackCount())
+                    .append(" (video ").append(videos)
+                    .append(", audio ").append(audios).append(")");
+            sb.append(detail);
+            if (audios == 0) sb.append("\nAudio: sin pista de audio en el archivo");
+        } catch (Exception ignored) {
+            sb.append("\nCódecs: no se pudieron leer");
+        } finally { try { ex.release(); } catch (Exception ignored) {} }
+        return sb.toString();
     }
 
     private void delete(Videos.Item it) {
@@ -1406,7 +1493,7 @@ public class MainActivity extends Activity {
         // v17: cubo invertido también al regresar de una página
         if (selecting) { animateBody = true; cubeReverse = true; exitSelection(); return; }
         if (openFolder != null) {
-            openFolder = null; viewMode = 2; scope = 1;
+            openFolder = null; viewMode = 2; if (scope != 3) scope = 1; // v50 álbum favorito regresa a Favoritos
             animateBody = true; cubeReverse = true; buildTopBar(); render();
             return;
         }
