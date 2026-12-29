@@ -1,3 +1,7 @@
+## v46 restaurada (2026-12-29)
+
+La v45 Android 10+ se cerraba al abrir en Android 16; v46 restaura el código v44 (minSdk 33, Android 13-16) sin la capa Compat. Pendiente prueba de Tadeo.
+
 # Reproductor de vídeo LG — recreación para Android 10–16
 
 Recreación desde cero (código original, sin assets ni código de LG) del

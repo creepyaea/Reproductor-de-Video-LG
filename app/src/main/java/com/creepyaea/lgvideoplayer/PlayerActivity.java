@@ -424,7 +424,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         try { buildUi(); } catch (Exception e) { showFatal(e); return; }
         // v15: con enableOnBackInvokedCallback hay que registrar el callback,
         // si no onBackPressed no se llama en Android 13+.
-        Compat.registerBack(this, () -> { savePosition(); finishCube(); });
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> { savePosition(); finishCube(); });
         applyImmersive();
         int bpct = getSharedPreferences("prefs", MODE_PRIVATE).getInt("brightness_pct", 66);
         applyBrightness(bpct / 100f, false);
@@ -1038,7 +1038,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             // (horizontal, foto de Tadeo tapando el + de velocidad).
             // Se reservan insets de barras del sistema + corte de
             // pantalla en TODOS los lados para que nada quede tapado.
-            int[] bars = Compat.barsAndCutoutInsets(in);
+            android.graphics.Insets _bars = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+            int[] bars = new int[]{_bars.left, _bars.top, _bars.right, _bars.bottom};
             insetL = bars[0]; insetT = bars[1];
             insetR = bars[2]; insetB = bars[3];
             applyBarInsets();
@@ -2793,7 +2794,20 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         syncNavBarWithControls();
     }
     private void syncNavBarWithControls() {
-        try { Compat.syncBars(getWindow(), controlsVisible); }
+        try {
+                getWindow().setDecorFitsSystemWindows(false);
+                android.view.WindowInsetsController c = getWindow().getInsetsController();
+                if (c != null) {
+                    c.hide(android.view.WindowInsets.Type.statusBars());
+                    if (controlsVisible) {
+                        c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_DEFAULT);
+                        c.show(android.view.WindowInsets.Type.navigationBars());
+                    } else {
+                        c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        c.hide(android.view.WindowInsets.Type.navigationBars());
+                    }
+                }
+            }
         catch (Throwable ignored) {}
     }
 

@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.creepyaea.lgvideoplayer">
-    <!-- Android 10-12: almacenamiento clasico; 13+: permisos de medios -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
@@ -14,7 +11,6 @@
         android:theme="@style/AppTheme"
         android:allowBackup="true"
         android:supportsRtl="true"
-        android:requestLegacyExternalStorage="true"
         android:enableOnBackInvokedCallback="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden">

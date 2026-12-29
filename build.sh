@@ -23,14 +23,14 @@ fi
 "$BT/aapt2" compile --dir app/src/main/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$ANDROID_JAR" \
   --manifest app/src/main/AndroidManifest.xml \
-  --java "$OUT/gen" --min-sdk-version 29 --target-sdk-version 36 \
-  --version-code 45 --version-name 45.0 -A app/src/main/assets "$OUT/res.zip"
+  --java "$OUT/gen" --min-sdk-version 33 --target-sdk-version 36 \
+  --version-code 46 --version-name 46.0 -A app/src/main/assets "$OUT/res.zip"
 
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JAVA_HOME/bin/javac" --release 11 -encoding UTF-8 \
   -classpath "$ANDROID_JAR" -d "$OUT/classes" @"$OUT/sources.txt"
 
-"$BT/d8" --lib "$ANDROID_JAR" --min-api 29 --output "$OUT/dex" \
+"$BT/d8" --lib "$ANDROID_JAR" --min-api 33 --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class')
 
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
@@ -46,5 +46,5 @@ fi
   --out ReproductorVideoLG.apk "$OUT/aligned.apk"
 "$BT/apksigner" verify --verbose ReproductorVideoLG.apk > "$OUT/verify.txt"; head -5 "$OUT/verify.txt"
 "$BT/aapt2" dump badging ReproductorVideoLG.apk > "$OUT/badging.txt"; head -8 "$OUT/badging.txt"
-cp ReproductorVideoLG.apk ReproductorVideoLG-v45.apk
-ls -lh ReproductorVideoLG.apk ReproductorVideoLG-v45.apk
+cp ReproductorVideoLG.apk ReproductorVideoLG-v46.apk
+ls -lh ReproductorVideoLG.apk ReproductorVideoLG-v46.apk

@@ -115,7 +115,7 @@ public class MainActivity extends Activity {
         // v15: el manifiesto activa enableOnBackInvokedCallback; sin registrar
         // el callback, Android 13+ se salta onBackPressed y cierra la app
         // (por eso retroceso en selección salía). Se registra aquí.
-        Compat.registerBack(this, this::handleBack);
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         ensurePermission();
     }
 
@@ -139,7 +139,7 @@ public class MainActivity extends Activity {
             android.os.storage.StorageManager sm = (android.os.storage.StorageManager)
                     getSystemService(STORAGE_SERVICE);
             if (sm != null && sm.getPrimaryStorageVolume() != null)
-                dir = Compat.volumeDirectory(sm.getPrimaryStorageVolume());
+                dir = sm.getPrimaryStorageVolume().getDirectory();
             if (dir == null) dir = android.os.Environment.getDataDirectory();
             android.os.StatFs st = new android.os.StatFs(dir.getAbsolutePath());
             long total = st.getTotalBytes();
@@ -158,29 +158,29 @@ public class MainActivity extends Activity {
         try {
             getWindow().setStatusBarColor(SLATE);
             getWindow().setNavigationBarColor(SLATE);
-            Compat.layoutBehindBars(getWindow());
+            getWindow().setDecorFitsSystemWindows(false);
         } catch (Exception ignored) {}
     }
 
     private boolean hasPermission() {
-        if (!Compat.atLeast(33)) // Android 10-12
+        if (!true) // Android 10-12
             return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
                     == PackageManager.PERMISSION_GRANTED;
         return checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
                 == PackageManager.PERMISSION_GRANTED
-                || (Compat.atLeast(34) && checkSelfPermission(
+                || (android.os.Build.VERSION.SDK_INT >= 34 && checkSelfPermission(
                         Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
                         == PackageManager.PERMISSION_GRANTED);
     }
 
     private void ensurePermission() {
         if (hasPermission()) return;
-        if (!Compat.atLeast(33)) // Android 10-12
-            requestPermissions(Compat.atLeast(30)
+        if (!true) // Android 10-12
+            requestPermissions(true
                     ? new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}
                     : new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,
                             Manifest.permission.WRITE_EXTERNAL_STORAGE}, 7);
-        else requestPermissions(Compat.atLeast(34)
+        else requestPermissions(android.os.Build.VERSION.SDK_INT >= 34
                 ? new String[]{Manifest.permission.READ_MEDIA_VIDEO,
                         Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED}
                 : new String[]{Manifest.permission.READ_MEDIA_VIDEO}, 7);
@@ -1349,8 +1349,7 @@ public class MainActivity extends Activity {
             List<Uri> uris = new ArrayList<>();
             for (Videos.Item it : items) if (it != null) uris.add(it.uri());
             if (uris.isEmpty()) { toast("No hay nada que eliminar."); return; }
-            Compat.startDelete(this, uris, requestCode,
-                    res -> onActivityResult(requestCode, res, null));
+            this.startIntentSenderForResult(android.provider.MediaStore.createDeleteRequest(this.getContentResolver(), uris).getIntentSender(), requestCode, null, 0, 0, 0);
         } catch (Throwable e) {
             pendingFolder = null;
             showColored(new AlertDialog.Builder(this)
@@ -1374,7 +1373,7 @@ public class MainActivity extends Activity {
                 boolean match = f.removable
                         ? (v.getUuid() != null && v.getUuid().equalsIgnoreCase(f.volume))
                         : v.isPrimary();
-                java.io.File root = Compat.volumeDirectory(v);
+                java.io.File root = v.getDirectory();
                 if (!match || root == null) continue;
                 java.io.File dir = new java.io.File(root, f.relPath);
                 String[] left = dir.list();
@@ -1388,7 +1387,6 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int rc, int result, Intent data) {
         super.onActivityResult(rc, result, data);
-        if (Compat.onActivityResult(this, rc, result)) return; // Android 10
         if (rc == 9 || rc == 10) {
             if (result == RESULT_OK) {
                 if (rc == 10) { deleteEmptyFolder(pendingFolder); toast("Carpeta eliminada."); }

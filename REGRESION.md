@@ -1,3 +1,8 @@
+## v46 restaurada
+
+- Abrir en Android 16 y 13; lista, reproducir, < > y deslizar como v44.
+- No afirmar corregido antes de prueba en teléfono.
+
 # Regresión — Reproductor de Video LG
 
 Marcar cerrado solo cuando Tadeo lo confirme en su Redmi.
