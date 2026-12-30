@@ -24,7 +24,7 @@ fi
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$ANDROID_JAR" \
   --manifest app/src/main/AndroidManifest.xml \
   --java "$OUT/gen" --min-sdk-version 33 --target-sdk-version 36 \
-  --version-code 57 --version-name 57.0 -A app/src/main/assets "$OUT/res.zip"
+  --version-code 58 --version-name 58.0 -A app/src/main/assets "$OUT/res.zip"
 
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JAVA_HOME/bin/javac" --release 11 -encoding UTF-8 \
@@ -46,5 +46,5 @@ fi
   --out ReproductorVideoLG.apk "$OUT/aligned.apk"
 "$BT/apksigner" verify --verbose ReproductorVideoLG.apk > "$OUT/verify.txt"; head -5 "$OUT/verify.txt"
 "$BT/aapt2" dump badging ReproductorVideoLG.apk > "$OUT/badging.txt"; head -8 "$OUT/badging.txt"
-cp ReproductorVideoLG.apk ReproductorVideoLG-v57.apk
-ls -lh ReproductorVideoLG.apk ReproductorVideoLG-v57.apk
+cp ReproductorVideoLG.apk ReproductorVideoLG-v58.apk
+ls -lh ReproductorVideoLG.apk ReproductorVideoLG-v58.apk

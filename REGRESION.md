@@ -535,3 +535,12 @@ Marcar cerrado solo cuando Tadeo lo confirme en su Redmi.
 - [ ] Confirmadas: < > ±5s, barra v42, panel inferior completo,
       Favoritos, siguiente del álbum, audio v54/v56.
 - Galería no se tocó.
+
+## v58 (2026-12-30) — brillo instantáneo como el LG original
+- [ ] Deslizar corto a la izquierda: brillo de mínimo a máximo
+      (y al revés) al instante, siguiendo el dedo sin retraso,
+      como en el video del LG original.
+- [ ] Zona roja: brillo igual de rápido. Derecha: volumen igual.
+- [ ] Al bajar el brillo los controles se siguen viendo.
+- [ ] Horizontal sigue buscando; toque muestra/esconde interfaz.
+- [ ] Confirmadas v57: velocidad chica, calidad original, rojo claro.

@@ -76,6 +76,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     private AudioFocusRequest focusRequest;
     private boolean errorShown = false;
     private TextureView texture;
+    private View dimOverlay; // v58 oscurece el vídeo al instante
     private MediaPlayer player;
     private Surface surface;
     private SurfaceTexture surfaceTexture; // v57 calidad original
@@ -970,9 +971,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                     case MotionEvent.ACTION_MOVE:
                         if (!levelGesture) return true;
                         float dx = e.getX() - sx, dy = e.getY() - sy;
-                        // v57: umbral 24dp -> 8dp, el brillo responde
-                        // casi al empezar a deslizar, sin espera.
-                        if (!decided && (Math.abs(dx) > dp(8) || Math.abs(dy) > dp(8))) {
+                        // v58: umbral 4dp, responde al empezar a deslizar.
+                        if (!decided && (Math.abs(dx) > dp(4) || Math.abs(dy) > dp(4))) {
                             decided = true;
                             vertical = Math.abs(dy) >= Math.abs(dx);
                         }
@@ -1013,16 +1013,16 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         FrameLayout.LayoutParams lp2 =
                 (FrameLayout.LayoutParams) levelBar.getLayoutParams();
         if (startScreenX < root.getWidth() / 2f) {
-            // v57: brillo MUY rápido y sin retraso. Antes hacía
-            // falta deslizar TODA la altura de la pantalla para ir
-            // de 0 a 100% y se sentía lento/tardado; ahora el rango
-            // completo se recorre en menos de media pantalla (x2.2).
-            // Sin guardar prefs en cada MOVE (se guarda al soltar)
-            // y sin relayout si la barra ya está de este lado.
+            // v58: como el LG original del video de Tadeo: un
+            // deslizamiento CORTO recorre todo el brillo. El rango
+            // completo (0 a 100%) se hace en solo 130dp de dedo,
+            // igual en vertical u horizontal. La v57 (x2.2 sobre
+            // toda la altura) todavía se sentía muy lenta.
+            // Sin guardar prefs en cada MOVE (se guarda al soltar).
             // Ojo: no asignar brightness antes, applyBrightness
-            // compara contra el valor anterior para saltar cambios
-            // mínimos; si ya vale lo mismo, nunca tocaría la ventana.
-            applyBrightness(clampF(startBright + frac * 2.2f, 0.01f, 1f), false);
+            // compara contra el valor anterior.
+            float brightDelta = -dy / Math.max(1f, dp(130));
+            applyBrightness(clampF(startBright + brightDelta, 0.01f, 1f), false);
             int grav = Gravity.START | Gravity.CENTER_VERTICAL;
             int lm = insetL + dp(14);
             if (lp2.gravity != grav || lp2.leftMargin != lm
@@ -1073,6 +1073,20 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         texture.setOpaque(true); // v57: sin mezcla alfa, imagen directa
         texture.setSurfaceTextureListener(this);
         root.addView(texture, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+
+        // v58: capa negra translúcida sobre el vídeo. El brillo se
+        // aplica cambiando su alfa, que la GPU pinta AL INSTANTE,
+        // sin esperar la rampa/animación de brillo del sistema
+        // (eso era el retraso: el sistema subía/bajaba el brillo
+        // poco a poco aunque el dedo ya hubiera llegado).
+        // No consume toques: los gestos llegan al vídeo de abajo.
+        // Los controles quedan encima y se siguen viendo.
+        dimOverlay = new View(this);
+        dimOverlay.setBackgroundColor(Color.BLACK);
+        dimOverlay.setClickable(false);
+        dimOverlay.setFocusable(false);
+        root.addView(dimOverlay, new FrameLayout.LayoutParams(-1, -1));
+        updateDimOverlay();
 
         centerMsg = new OutlineTextView();
         centerMsg.setText(""); centerMsg.setTextSize(18);
@@ -1256,13 +1270,12 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                     case MotionEvent.ACTION_MOVE: {
                         float dx = e.getX() - startX;
                         float dy = e.getY() - startY;
-                        // v57: el gesto VERTICAL (brillo/volumen) se
-                        // decide a los 6dp para que el brillo cambie
-                        // al instante, sin el retraso de esperar
-                        // 12dp + diagonal. El horizontal conserva su
+                        // v58: el gesto VERTICAL (brillo/volumen) se
+                        // decide a los 4dp para que el brillo cambie
+                        // al instante. El horizontal conserva su
                         // umbral de 12dp para no robar el scrub.
                         if (!decided) {
-                            if (Math.abs(dy) > dp(6)
+                            if (Math.abs(dy) > dp(4)
                                     && Math.abs(dy) >= Math.abs(dx)) {
                                 decided = true; horizontal = false;
                             } else if (Math.abs(dx) > dp(12)
@@ -1984,19 +1997,28 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         if (controlsVisible) ui.postDelayed(hideControls, 3500);
     }
 
+    /** v58: alfa de la capa que oscurece el vídeo según el brillo. */
+    private void updateDimOverlay() {
+        if (dimOverlay == null) return;
+        float b = brightness < 0 ? 0.66f : brightness;
+        dimOverlay.setAlpha(clampF((1f - b) * 0.94f, 0f, 0.94f));
+    }
+
     private void applyBrightness(float value, boolean persist) {
         float nv = clampF(value, 0.01f, 1f);
-        // v57: si casi no cambió y no hay que guardar, no tocar la
-        // ventana (setAttributes relayouta; en cada MOVE se sentía
-        // como retraso al deslizar).
-        if (!persist && Math.abs(nv - brightness) < 0.002f) {
-            brightness = nv;
-            return;
-        }
         brightness = nv;
+        // v58: el cambio se ve AL INSTANTE en la capa sobre el
+        // vídeo, en el mismo fotograma que se mueve el dedo.
+        updateDimOverlay();
+        // La ventana se deja al máximo UNA sola vez; el nivel real
+        // lo da la capa. Así el sistema no anima/rampa el brillo
+        // (esa rampa era el retraso) y no hay setAttributes en
+        // cada movimiento del dedo.
         WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = brightness;
-        getWindow().setAttributes(lp);
+        if (lp.screenBrightness != 1f) {
+            lp.screenBrightness = 1f;
+            getWindow().setAttributes(lp);
+        }
         if (persist) getSharedPreferences("prefs", MODE_PRIVATE).edit()
                 .putInt("brightness_pct", Math.round(brightness * 100)).apply();
     }

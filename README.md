@@ -1,3 +1,18 @@
+## v58 (2026-12-30) — brillo como el LG original, instantáneo
+- Tadeo probó v57: el brillo todavía subía/bajaba muy lento.
+  Referencia: video del LG original, un deslizamiento corto
+  recorre todo el brillo al instante.
+- Sensibilidad: rango completo 0-100% en solo 130dp de dedo
+  (v57 era x2.2 sobre toda la altura de pantalla). Umbral del
+  gesto vertical 4dp.
+- Sin retraso del sistema: el nivel se aplica con una capa negra
+  translúcida sobre el vídeo (alfa pintada por GPU en el mismo
+  fotograma), ventana al máximo una sola vez. Antes cada cambio
+  iba por screenBrightness y el sistema lo animaba con rampa.
+  Controles encima de la capa: se siguen viendo al bajar brillo.
+- Misma firma que v57: actualiza encima sin desinstalar.
+- Pendiente prueba en teléfono.
+
 ## v57 (2026-12-30) — brillo instantáneo, calidad original, rojo más claro
 - Brillo al deslizar: se decide a los 6dp (antes 12dp + diagonal;
   zona roja 24dp -> 8dp), sensibilidad x2.2 (rango completo en menos

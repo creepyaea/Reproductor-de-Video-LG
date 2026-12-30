@@ -1,23 +1,23 @@
-# APK v57
+# APK v58
 
 Versión de Reproductor de Video LG (Android 13 a 16, minSdk 33 / targetSdk 36).
 
-Cambios v57: brillo al deslizar instantáneo y más rápido (x2.2),
-botones de velocidad un poco más chicos (128x38dp), vídeo en
-calidad/resolución original (búfer nativo), rojo 20% más claro
-(8B0000 -> A70000).
+Cambios v58: brillo como el LG original: rango completo en un
+deslizamiento corto de 130dp y cambio instantáneo con capa sobre
+el vídeo, sin la rampa de brillo del sistema. Incluye v57:
+botones de velocidad más chicos, calidad original, rojo 20% más claro.
 
-El APK va codificado en base64: [`ReproductorVideoLG-v57.apk.b64`](ReproductorVideoLG-v57.apk.b64)
+El APK va codificado en base64: [`ReproductorVideoLG-v58.apk.b64`](ReproductorVideoLG-v58.apk.b64)
 
 Descarga directa del archivo codificado:
-https://raw.githubusercontent.com/creepyaea/Reproductor-de-Video-LG/main/releases/ReproductorVideoLG-v57.apk.b64
+https://raw.githubusercontent.com/creepyaea/Reproductor-de-Video-LG/main/releases/ReproductorVideoLG-v58.apk.b64
 
 ```sh
-base64 -d ReproductorVideoLG-v57.apk.b64 > ReproductorVideoLG.apk
+base64 -d ReproductorVideoLG-v58.apk.b64 > ReproductorVideoLG.apk
 ```
 
 - Tamaño: 817502 bytes
-- SHA-256: `f319ffceb02056e5d5fc72d100bd413a77c41482c82cbcfa2f63c0915497a448`
+- SHA-256: `0fabdbbad175838f228876a65d585b833d5df8cda0b22632dcf86d3603e422c5`
 - Compatibilidad: Android 13 (API 33) a Android 16 (API 36).
-- Firma: clave debug nueva (la de v56 no estaba en el repo), así que
-  para instalar v57 hay que desinstalar v56 primero.
+- Firma: misma que v57, actualiza encima de v57 sin desinstalar.
+  Sobre v56 sí hay que desinstalar primero (clave distinta).
