@@ -139,6 +139,9 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     private final Handler ui = new Handler(Looper.getMainLooper());
     private AudioManager audio;
     private float brightness = -1f;
+    // v59: mínimo de brillo visible (antes 1% + capa 94% = ultra
+    // bajo, casi negro). El mínimo queda en 18%.
+    private static final float MIN_BRIGHTNESS = 0.18f;
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     private android.graphics.Typeface oldeFont() {
@@ -874,8 +877,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) getLayoutParams();
                 boolean portrait = root.getHeight() > root.getWidth();
                 // v8: parado (vertical) barra más corta y delgada, proporcional
-                int h = Math.round(root.getHeight() * (portrait ? 0.32f : 0.45f));
-                int w = dp(portrait ? 36 : 52); // v26: barras de nivel un poco más anchas
+                int h = Math.round(root.getHeight() * (portrait ? 0.24f : 0.45f)); // v59 vertical más corta
+                int w = dp(portrait ? 48 : 52); // v59 vertical más ancha (36->48)
                 // v57: solo relayout si cambió el tamaño. Antes se
                 // llamaba setLayoutParams en CADA movimiento del dedo
                 // y ese relayout de toda la pantalla era el retraso
@@ -1022,7 +1025,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             // Ojo: no asignar brightness antes, applyBrightness
             // compara contra el valor anterior.
             float brightDelta = -dy / Math.max(1f, dp(130));
-            applyBrightness(clampF(startBright + brightDelta, 0.01f, 1f), false);
+            applyBrightness(clampF(startBright + brightDelta, MIN_BRIGHTNESS, 1f), false);
             int grav = Gravity.START | Gravity.CENTER_VERTICAL;
             int lm = insetL + dp(14);
             if (lp2.gravity != grav || lp2.leftMargin != lm
@@ -1167,7 +1170,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         // Barra inferior translúcida
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.VERTICAL);
-        bottomBar.setBackgroundColor(0x4DA70000); // v57: rojo 20% más claro (antes 8B0000), 30% alpha bajo la línea
+        bottomBar.setBackgroundColor(0x45A70000); // v59: rojo otro 10% más transparente (alfa 30%->27%)
         bottomBar.setPadding(dp(0), dp(0), dp(0), dp(2)); // v31 pegado a la orilla, ver applyBarInsets
         bottomBar.setClipChildren(false); bottomBar.setClipToPadding(false); // v40 la linea va en la orilla superior del panel, sin franja roja arriba; horizontalmente nada sobresale (margenes 0)
 
@@ -1209,7 +1212,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         root.addView(levelBar, lb);
         root.post(() -> {
             FrameLayout.LayoutParams lp3 = (FrameLayout.LayoutParams) levelBar.getLayoutParams();
-            lp3.height = Math.round(root.getHeight() * (root.getHeight() > root.getWidth() ? 0.32f : 0.45f));
+            lp3.height = Math.round(root.getHeight() * (root.getHeight() > root.getWidth() ? 0.24f : 0.45f)); // v59
             levelBar.setLayoutParams(lp3);
         });
 
@@ -1429,7 +1432,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             if (levelBar != null) {
                 FrameLayout.LayoutParams lp =
                         (FrameLayout.LayoutParams) levelBar.getLayoutParams();
-                lp.height = Math.round(root.getHeight() * (portrait ? 0.32f : 0.45f));
+                lp.height = Math.round(root.getHeight() * (portrait ? 0.24f : 0.45f)); // v59 vertical más corta
                 levelBar.setLayoutParams(lp);
             }
             applyAspect();
@@ -1547,10 +1550,12 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         LinearLayout.LayoutParams seekLp =
                 new LinearLayout.LayoutParams(-1, dp(portrait ? 28 : 32)); // v40 alto para bola 26dp + linea 6dp
         seekLp.leftMargin = 0; // sin sobresalir a la izquierda del panel
-        // v40: el centro de la linea (y de la bola) queda EXACTO en la
-        // orilla superior del panel rojo: ya no hay franja roja arriba
-        // de la linea amarilla. Una sola linea alineada rojo/amarillo.
-        seekLp.topMargin = -dp(portrait ? 14 : 16);
+        // v40: la linea quedaba en la orilla superior del panel.
+        // v59: bajarla un poco más (6dp) a petición; el margen
+        // inferior negativo compensa para que el panel y los
+        // controles no se muevan, solo baja la barra.
+        seekLp.topMargin = -dp(portrait ? 8 : 10);
+        seekLp.bottomMargin = -dp(6);
         bottomBar.addView(seek, seekLp);
 
         timeCur = text(oldCur, 14, Color.WHITE);
@@ -2001,11 +2006,11 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     private void updateDimOverlay() {
         if (dimOverlay == null) return;
         float b = brightness < 0 ? 0.66f : brightness;
-        dimOverlay.setAlpha(clampF((1f - b) * 0.94f, 0f, 0.94f));
+        dimOverlay.setAlpha(clampF((1f - b) * 0.90f, 0f, 0.90f)); // v59 mínimo visible
     }
 
     private void applyBrightness(float value, boolean persist) {
-        float nv = clampF(value, 0.01f, 1f);
+        float nv = clampF(value, MIN_BRIGHTNESS, 1f); // v59 piso 18%
         brightness = nv;
         // v58: el cambio se ve AL INSTANTE en la capa sobre el
         // vídeo, en el mismo fotograma que se mueve el dedo.
@@ -2841,15 +2846,15 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setPadding(dp(24), dp(16), dp(24), dp(8));
         wrap.setBackgroundColor(MENU_GREEN);
-        TextView pct = menuText(p.getInt("brightness_pct", 66) + "%", 31, MENU_BLUE);
+        TextView pct = menuText(clamp(p.getInt("brightness_pct", 66), 18, 100) + "%", 31, MENU_BLUE); // v59 mínimo 18%
         pct.setGravity(Gravity.CENTER);
         wrap.addView(pct);
         SeekBar bar = new SeekBar(this);
-        bar.setMax(99);
-        bar.setProgress(clamp(p.getInt("brightness_pct", 66), 1, 100) - 1);
+        bar.setMax(82); // v59: 18% a 100%
+        bar.setProgress(clamp(p.getInt("brightness_pct", 66), 18, 100) - 18);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
-                int value = prog + 1;
+                int value = prog + 18; // v59 mínimo 18%
                 pct.setText(value + "%");
                 applyBrightness(value / 100f, true);
                 if (ajustesBox != null) setSummary(ajustesBox, 4, value + "%");

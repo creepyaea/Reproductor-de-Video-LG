@@ -544,3 +544,10 @@ Marcar cerrado solo cuando Tadeo lo confirme en su Redmi.
 - [ ] Al bajar el brillo los controles se siguen viendo.
 - [ ] Horizontal sigue buscando; toque muestra/esconde interfaz.
 - [ ] Confirmadas v57: velocidad chica, calidad original, rojo claro.
+
+## v59 (2026-12-30)
+- [ ] Brillo al mínimo: bajo pero visible, ya no ultra bajo/casi negro.
+- [ ] Vertical: barras de brillo/volumen más cortas y anchas.
+- [ ] Barra de reproducción un poco más abajo; controles igual.
+- [ ] Panel rojo un poco más transparente.
+- [ ] Brillo sigue rápido como v58; horizontal busca; toque alterna.

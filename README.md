@@ -1,3 +1,17 @@
+## v59 (2026-12-30) — mínimo de brillo, barras de nivel, barra baja, rojo transparente
+- Velocidad del brillo v58 confirmada bien por Tadeo, pero el
+  mínimo quedaba ultra bajo: piso de brillo 18% (antes 1%) y capa
+  máxima 90% (antes 94%); diálogo de brillo 18-100%.
+- Vertical: barras de nivel (brillo/volumen) más cortas
+  (32% -> 24% de la altura) y más anchas (36 -> 48dp).
+  Horizontal sin cambio.
+- Barra de reproducción 6dp más abajo, sin mover panel ni
+  controles (margen inferior negativo compensa).
+- Rojo del panel otro 10% más transparente: alfa 30% -> 27%
+  (0x4D -> 0x45, mismo A70000).
+- Misma firma que v57/v58: actualiza encima.
+- Pendiente prueba en teléfono.
+
 ## v58 (2026-12-30) — brillo como el LG original, instantáneo
 - Tadeo probó v57: el brillo todavía subía/bajaba muy lento.
   Referencia: video del LG original, un deslizamiento corto
