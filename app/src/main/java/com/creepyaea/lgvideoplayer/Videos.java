@@ -213,7 +213,8 @@ final class Videos {
     }
     // v33: letras de opciones ROJO OSCURO sin contorno,
     // fuente Vampire Wars (el contorno no se veía en su teléfono)
-    static final int MENU_TEXT_TURQ = 0xFF8B0000;
+    // v57: rojo 20% más claro (8B -> A7) porque se veía muy oscuro
+    static final int MENU_TEXT_TURQ = 0xFFA70000;
     static final int MENU_OUTLINE_RED = 0xFFFF1A1A;
     static int menuTextColor(int bg) {
         return MENU_TEXT_TURQ;

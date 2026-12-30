@@ -520,3 +520,18 @@ Marcar cerrado solo cuando Tadeo lo confirme en su Redmi.
 - [ ] Confirmadas: < > ±5s, deslizar, barra v42, panel inferior
       completo, Favoritos, siguiente del álbum.
 - Galería no se tocó. Sin subir a GitHub.
+
+## v57 (2026-12-30) — brillo instantáneo, calidad original, rojo claro
+- [ ] Deslizar vertical a la izquierda: el brillo cambia al
+      instante, muy rápido, sin retraso; a la derecha volumen igual.
+- [ ] Deslizar en la zona roja: brillo/volumen igual de rápido.
+- [ ] Horizontal sigue buscando (scrub) y el toque sigue
+      mostrando/escondiendo la interfaz.
+- [ ] Botones − x1.0 + un poco más chicos, no estorban y se
+      siguen tocando bien en vertical y horizontal.
+- [ ] Vídeos que se veían borrosos: ahora nítidos en calidad
+      original; girar pantalla no los vuelve borrosos.
+- [ ] Rojo de menús/panel 20% más claro, ya no tan oscuro.
+- [ ] Confirmadas: < > ±5s, barra v42, panel inferior completo,
+      Favoritos, siguiente del álbum, audio v54/v56.
+- Galería no se tocó.

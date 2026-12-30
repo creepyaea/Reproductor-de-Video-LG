@@ -78,6 +78,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     private TextureView texture;
     private MediaPlayer player;
     private Surface surface;
+    private SurfaceTexture surfaceTexture; // v57 calidad original
+    private int bufferW, bufferH; // v57 tamaño de búfer ya fijado
     private List<String> uris = new ArrayList<>();
     private List<String> titles = new ArrayList<>();
     private int index = 0;
@@ -871,11 +873,19 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) getLayoutParams();
                 boolean portrait = root.getHeight() > root.getWidth();
                 // v8: parado (vertical) barra más corta y delgada, proporcional
-                lp.height = Math.round(root.getHeight() * (portrait ? 0.32f : 0.45f));
-                lp.width = dp(portrait ? 36 : 52); // v26: barras de nivel un poco más anchas
-                setLayoutParams(lp);
+                int h = Math.round(root.getHeight() * (portrait ? 0.32f : 0.45f));
+                int w = dp(portrait ? 36 : 52); // v26: barras de nivel un poco más anchas
+                // v57: solo relayout si cambió el tamaño. Antes se
+                // llamaba setLayoutParams en CADA movimiento del dedo
+                // y ese relayout de toda la pantalla era el retraso
+                // que se sentía al deslizar el brillo.
+                if (lp.height != h || lp.width != w) {
+                    lp.height = h; lp.width = w;
+                    setLayoutParams(lp);
+                }
             }
-            setVisibility(View.VISIBLE); invalidate();
+            if (getVisibility() != View.VISIBLE) setVisibility(View.VISIBLE);
+            invalidate();
             ui.removeCallbacks(hideBar);
             ui.postDelayed(hideBar, 1200);
         }
@@ -935,15 +945,24 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     private void attachPanelTapToggle(View panel, boolean levelGesture) {
         panel.setClickable(true);
         panel.setOnTouchListener(new View.OnTouchListener() {
-            float sx, sy, startBright; long downAt;
+            float sx, sy, startBright, startScreenX; long downAt;
             int startVol;
-            boolean decided, vertical;
+            boolean decided, vertical, gesturesOn, levelIsBrightness;
             public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         sx = e.getX(); sy = e.getY();
                         downAt = System.currentTimeMillis();
                         decided = false; vertical = false;
+                        levelIsBrightness = false;
+                        // v57: cachear en DOWN; leer prefs y la
+                        // posición en pantalla en cada MOVE metía
+                        // trabajo en la ruta caliente del gesto.
+                        gesturesOn = getSharedPreferences("prefs", MODE_PRIVATE)
+                                .getBoolean("gestures", true);
+                        int[] loc = new int[2];
+                        v.getLocationOnScreen(loc);
+                        startScreenX = loc[0] + sx;
                         startBright = brightness < 0 ? 0.66f : brightness;
                         startVol = audio != null
                                 ? audio.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
@@ -951,17 +970,15 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                     case MotionEvent.ACTION_MOVE:
                         if (!levelGesture) return true;
                         float dx = e.getX() - sx, dy = e.getY() - sy;
-                        if (!decided && (Math.abs(dx) > dp(24) || Math.abs(dy) > dp(24))) {
+                        // v57: umbral 24dp -> 8dp, el brillo responde
+                        // casi al empezar a deslizar, sin espera.
+                        if (!decided && (Math.abs(dx) > dp(8) || Math.abs(dy) > dp(8))) {
                             decided = true;
-                            vertical = Math.abs(dy) > Math.abs(dx);
+                            vertical = Math.abs(dy) >= Math.abs(dx);
                         }
-                        if (decided && vertical
-                                && getSharedPreferences("prefs", MODE_PRIVATE)
-                                        .getBoolean("gestures", true)) {
-                            // Lado según dónde empezó el dedo en pantalla
-                            int[] loc = new int[2];
-                            v.getLocationOnScreen(loc);
-                            applyLevelGesture(loc[0] + sx, dy, startBright, startVol);
+                        if (decided && vertical && gesturesOn) {
+                            levelIsBrightness = applyLevelGesture(
+                                    startScreenX, dy, startBright, startVol);
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
@@ -971,9 +988,14 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                                 && System.currentTimeMillis() - downAt < 350) {
                             setControls(!controlsVisible);
                         }
+                        // v57: guardar el brillo una sola vez, al soltar
+                        if (levelIsBrightness) applyBrightness(brightness, true);
+                        levelIsBrightness = false;
                         scheduleHide();
                         return true;
                     case MotionEvent.ACTION_CANCEL:
+                        if (levelIsBrightness) applyBrightness(brightness, true);
+                        levelIsBrightness = false;
                         return true;
                 }
                 return true;
@@ -983,29 +1005,48 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
 
     /** v26: brillo (mitad izquierda) / volumen (mitad derecha) por
      *  deslizamiento vertical, compartido por el vídeo y la zona roja. */
-    private void applyLevelGesture(float startScreenX, float dy,
+    /** Devuelve true si el gesto fue de brillo (lado izquierdo). */
+    private boolean applyLevelGesture(float startScreenX, float dy,
                                    float startBright, int startVol) {
-        if (root == null || levelBar == null || audio == null) return;
+        if (root == null || levelBar == null || audio == null) return false;
         float frac = -dy / Math.max(1, root.getHeight());
         FrameLayout.LayoutParams lp2 =
                 (FrameLayout.LayoutParams) levelBar.getLayoutParams();
         if (startScreenX < root.getWidth() / 2f) {
-            brightness = clampF(startBright + frac, 0.01f, 1f);
-            applyBrightness(brightness, true);
-            lp2.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-            lp2.leftMargin = insetL + dp(14); lp2.rightMargin = 0;
-            levelBar.setLayoutParams(lp2);
+            // v57: brillo MUY rápido y sin retraso. Antes hacía
+            // falta deslizar TODA la altura de la pantalla para ir
+            // de 0 a 100% y se sentía lento/tardado; ahora el rango
+            // completo se recorre en menos de media pantalla (x2.2).
+            // Sin guardar prefs en cada MOVE (se guarda al soltar)
+            // y sin relayout si la barra ya está de este lado.
+            // Ojo: no asignar brightness antes, applyBrightness
+            // compara contra el valor anterior para saltar cambios
+            // mínimos; si ya vale lo mismo, nunca tocaría la ventana.
+            applyBrightness(clampF(startBright + frac * 2.2f, 0.01f, 1f), false);
+            int grav = Gravity.START | Gravity.CENTER_VERTICAL;
+            int lm = insetL + dp(14);
+            if (lp2.gravity != grav || lp2.leftMargin != lm
+                    || lp2.rightMargin != 0) {
+                lp2.gravity = grav; lp2.leftMargin = lm; lp2.rightMargin = 0;
+                levelBar.setLayoutParams(lp2);
+            }
             levelBar.show("sun", brightness);
+            return true;
         } else {
             int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
             int vol = clamp(Math.round(startVol + frac * max), 0, max);
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0);
             muted = vol == 0;
             if (speakerBtn != null) speakerBtn.setIcon(muted ? "mute" : "speaker");
-            lp2.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-            lp2.rightMargin = insetR + dp(14); lp2.leftMargin = 0;
-            levelBar.setLayoutParams(lp2);
+            int grav = Gravity.END | Gravity.CENTER_VERTICAL;
+            int rm = insetR + dp(14);
+            if (lp2.gravity != grav || lp2.rightMargin != rm
+                    || lp2.leftMargin != 0) {
+                lp2.gravity = grav; lp2.rightMargin = rm; lp2.leftMargin = 0;
+                levelBar.setLayoutParams(lp2);
+            }
             levelBar.show("speaker", max == 0 ? 0 : vol / (float) max);
+            return false;
         }
     }
 
@@ -1029,6 +1070,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         root.setClipChildren(false); // v40: la bola de la barra sobresale sobre el panel
 
         texture = new TextureView(this);
+        texture.setOpaque(true); // v57: sin mezcla alfa, imagen directa
         texture.setSurfaceTextureListener(this);
         root.addView(texture, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
@@ -1111,7 +1153,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         // Barra inferior translúcida
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.VERTICAL);
-        bottomBar.setBackgroundColor(0x4D8B0000); // v15: rojo oscuro 30% alpha bajo la línea
+        bottomBar.setBackgroundColor(0x4DA70000); // v57: rojo 20% más claro (antes 8B0000), 30% alpha bajo la línea
         bottomBar.setPadding(dp(0), dp(0), dp(0), dp(2)); // v31 pegado a la orilla, ver applyBarInsets
         bottomBar.setClipChildren(false); bottomBar.setClipToPadding(false); // v40 la linea va en la orilla superior del panel, sin franja roja arriba; horizontalmente nada sobresale (margenes 0)
 
@@ -1174,15 +1216,16 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         // (seek plano como < >, sin descartar en silencio) y se
         // quita la verificación/reintento de v40.
         texture.setOnTouchListener(new View.OnTouchListener() {
-            float startX, startY, lastX, startBright;
+            float startX, startY, lastX, startBright, startScreenX;
             long downTime;
             int startVol, startPos, scrubTarget;
             boolean horizontal = false, decided = false;
             boolean scrubbing = false, wasPlayingScrub = false;
             boolean aboveSeek = false;
+            boolean gesturesOn = true, levelIsBrightness = false; // v57
             android.view.VelocityTracker velocity = null;
             public boolean onTouch(View v, MotionEvent e) {
-                SharedPreferences p = getSharedPreferences("prefs", MODE_PRIVATE);
+                // v57: nada de leer prefs en cada evento; se cachea en DOWN
                 if (velocity == null) velocity = android.view.VelocityTracker.obtain();
                 velocity.addMovement(e);
                 switch (e.getActionMasked()) {
@@ -1193,6 +1236,12 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                         scrubbing = false; wasPlayingScrub = false;
                         startX = lastX = e.getX(); startY = e.getY();
                         decided = false; horizontal = false;
+                        levelIsBrightness = false;
+                        gesturesOn = getSharedPreferences("prefs", MODE_PRIVATE)
+                                .getBoolean("gestures", true);
+                        int[] xy = new int[2];
+                        v.getLocationOnScreen(xy);
+                        startScreenX = xy[0] + startX;
                         aboveSeek = seek == null || !controlsVisible
                                 || e.getRawY() < seekTopOnScreen();
                         startBright = brightness < 0 ? 0.66f : brightness;
@@ -1207,11 +1256,18 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                     case MotionEvent.ACTION_MOVE: {
                         float dx = e.getX() - startX;
                         float dy = e.getY() - startY;
-                        if (!decided && (Math.abs(dx) > dp(12) || Math.abs(dy) > dp(12))) {
-                            if (Math.abs(dx) > Math.abs(dy) * 1.15f) {
-                                decided = true; horizontal = true;
-                            } else if (Math.abs(dy) > Math.abs(dx) * 1.15f) {
+                        // v57: el gesto VERTICAL (brillo/volumen) se
+                        // decide a los 6dp para que el brillo cambie
+                        // al instante, sin el retraso de esperar
+                        // 12dp + diagonal. El horizontal conserva su
+                        // umbral de 12dp para no robar el scrub.
+                        if (!decided) {
+                            if (Math.abs(dy) > dp(6)
+                                    && Math.abs(dy) >= Math.abs(dx)) {
                                 decided = true; horizontal = false;
+                            } else if (Math.abs(dx) > dp(12)
+                                    && Math.abs(dx) > Math.abs(dy) * 1.15f) {
+                                decided = true; horizontal = true;
                             }
                         }
                         if (!decided) break;
@@ -1256,11 +1312,9 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                                 flashBig(Videos.fmtTime(scrubTarget));
                                 // Sin seekTo aqui: un solo seek al soltar.
                             }
-                        } else if (aboveSeek && p.getBoolean("gestures", true)) {
-                            float[] loc = new float[2];
-                            int[] xy = new int[2];
-                            v.getLocationOnScreen(xy);
-                            applyLevelGesture(xy[0] + startX, dy, startBright, startVol);
+                        } else if (aboveSeek && gesturesOn) {
+                            levelIsBrightness = applyLevelGesture(
+                                    startScreenX, dy, startBright, startVol);
                         }
                         break;
                     }
@@ -1294,6 +1348,9 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                                 && System.currentTimeMillis() - downTime < 350) {
                             setControls(!controlsVisible);
                         }
+                        // v57: guardar el brillo una sola vez, al soltar
+                        if (levelIsBrightness) applyBrightness(brightness, true);
+                        levelIsBrightness = false;
                         if (seekHoldTarget < 0 && !seekInFlight) seeking = false;
                         scrubbing = false; wasPlayingScrub = false;
                         pendingSeek = -1;
@@ -1496,7 +1553,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         speedRowView = speedRow;
         speedRow.setGravity(Gravity.CENTER);
         speedRow.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        TextView minus = text("−", 26, Color.WHITE);
+        TextView minus = text("−", 22, Color.WHITE); // v57 un poco más chico
         minus.setGravity(Gravity.CENTER);
         GradientDrawable minusBg = new GradientDrawable();
         minusBg.setShape(GradientDrawable.OVAL);
@@ -1506,15 +1563,15 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         minus.setContentDescription("Bajar velocidad");
         minus.setOnClickListener(v -> changeSpeed(-1));
         pressEffect(minus);
-        speedRow.addView(minus, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        speedLabelView = text(speedText(), 18, Color.WHITE);
+        speedRow.addView(minus, new LinearLayout.LayoutParams(dp(38), dp(38))); // v57: 44->38, estorbaba
+        speedLabelView = text(speedText(), 16, Color.WHITE); // v57
         speedLabelView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         speedLabelView.setGravity(Gravity.CENTER);
         speedLabelView.setShadowLayer(3f, 0, 0, Color.BLACK);
         speedLabelView.setOnClickListener(v -> speedDialog());
         pressEffect(speedLabelView);
-        speedRow.addView(speedLabelView, new LinearLayout.LayoutParams(dp(60), dp(44)));
-        TextView plus = text("+", 26, Color.WHITE);
+        speedRow.addView(speedLabelView, new LinearLayout.LayoutParams(dp(52), dp(38))); // v57: 60x44->52x38
+        TextView plus = text("+", 22, Color.WHITE); // v57 un poco más chico
         plus.setGravity(Gravity.CENTER);
         GradientDrawable plusBg = new GradientDrawable();
         plusBg.setShape(GradientDrawable.OVAL);
@@ -1524,7 +1581,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
         plus.setContentDescription("Subir velocidad");
         plus.setOnClickListener(v -> changeSpeed(1));
         pressEffect(plus);
-        speedRow.addView(plus, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        speedRow.addView(plus, new LinearLayout.LayoutParams(dp(38), dp(38))); // v57: 44->38, estorbaba
 
         IconBtn prevBtn = new IconBtn("prev", true, v -> seekStep(-5000));
         prevBtn.setContentDescription("Retroceder 5 segundos");
@@ -1553,7 +1610,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             speedRow.setClickable(true);
             speedRow.setElevation(dp(8));
             FrameLayout.LayoutParams speedLp =
-                    new FrameLayout.LayoutParams(dp(152), dp(44));
+                    new FrameLayout.LayoutParams(dp(128), dp(38)); // v57: 152x44->128x38
             speedLp.gravity = Gravity.END | Gravity.BOTTOM;
             speedLp.rightMargin = isPortrait() ? insetR + dp(2) : 0; // v32 esquina en horizontal
             speedLp.bottomMargin = dp(150); // se ajusta en positionShot()
@@ -1621,7 +1678,7 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             speedRow.setClickable(true);
             speedRow.setElevation(dp(8));
             FrameLayout.LayoutParams speedLp =
-                    new FrameLayout.LayoutParams(dp(152), dp(44));
+                    new FrameLayout.LayoutParams(dp(128), dp(38)); // v57: 152x44->128x38
             speedLp.gravity = Gravity.END | Gravity.BOTTOM;
             speedLp.rightMargin = isPortrait() ? insetR + dp(2) : 0; // v32 esquina en horizontal
             speedLp.bottomMargin = dp(120); // se ajusta en positionShot()
@@ -1928,7 +1985,15 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     }
 
     private void applyBrightness(float value, boolean persist) {
-        brightness = clampF(value, 0.01f, 1f);
+        float nv = clampF(value, 0.01f, 1f);
+        // v57: si casi no cambió y no hay que guardar, no tocar la
+        // ventana (setAttributes relayouta; en cada MOVE se sentía
+        // como retraso al deslizar).
+        if (!persist && Math.abs(nv - brightness) < 0.002f) {
+            brightness = nv;
+            return;
+        }
+        brightness = nv;
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.screenBrightness = brightness;
         getWindow().setAttributes(lp);
@@ -1948,7 +2013,25 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
     }
 
     // ---- MediaPlayer ----
+    /** v57 CALIDAD ORIGINAL: fijar el búfer de la superficie al
+     *  tamaño REAL del vídeo. Sin esto, el decodificador renderiza
+     *  al tamaño de la vista/pantalla (o menor) y luego la GPU lo
+     *  estira: por eso algunos vídeos se veían borrosos. Con el
+     *  búfer nativo, el vídeo se decodifica en su resolución
+     *  original y la pantalla solo lo reduce, que se ve nítido. */
+    private void applyNativeBufferSize() {
+        if (surfaceTexture == null || videoW <= 0 || videoH <= 0) return;
+        if (bufferW == videoW && bufferH == videoH) return;
+        try {
+            surfaceTexture.setDefaultBufferSize(videoW, videoH);
+            bufferW = videoW; bufferH = videoH;
+        } catch (Exception ignored) {}
+    }
+
     public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+        surfaceTexture = st;
+        bufferW = 0; bufferH = 0; // superficie nueva: refijar búfer
+        applyNativeBufferSize();
         surface = new Surface(st);
         if (player != null && prepared) {
             // Volvemos de pantalla bloqueada / segundo plano: reenganchar superficie
@@ -1965,8 +2048,21 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
             startCurrent();
         }
     }
-    public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) { applyAspect(); }
+    public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
+        surfaceTexture = st;
+        // Al girar/cambiar la vista, TextureView puede regresar el
+        // búfer al tamaño de la vista; se refija al nativo (v57),
+        // también tras el layout por si lo pisa después.
+        bufferW = 0; bufferH = 0;
+        applyNativeBufferSize();
+        if (texture != null) texture.post(() -> {
+            bufferW = 0; bufferH = 0;
+            applyNativeBufferSize();
+        });
+        applyAspect();
+    }
     public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+        if (surfaceTexture == st) { surfaceTexture = null; bufferW = 0; bufferH = 0; }
         savePosition();
         boolean bg = getSharedPreferences("prefs", MODE_PRIVATE)
                 .getBoolean("bg_play", false);
@@ -2017,6 +2113,8 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                 if (seek != null && mp.getDuration() > 0) seek.setMax(mp.getDuration());
                 videoW = mp.getVideoWidth();
                 videoH = mp.getVideoHeight();
+                bufferW = 0; bufferH = 0;
+                applyNativeBufferSize(); // v57 calidad original
                 applyAspect();
                 applyAudioSelection(); // v54 pista de audio preferida
                 applySubtitleSelection(); // v55 ES/EN automatico
@@ -2154,6 +2252,21 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                         null);
                 return true;
             });
+            // v57: si el tamaño del vídeo cambia a mitad (o llega
+            // tarde), refijar el búfer a la resolución original.
+            player.setOnVideoSizeChangedListener((mp, w, h) -> {
+                if (mp != player || w <= 0 || h <= 0) return;
+                if (w != videoW || h != videoH) {
+                    videoW = w; videoH = h;
+                    bufferW = 0; bufferH = 0;
+                    applyNativeBufferSize();
+                    applyAspect();
+                }
+            });
+            try {
+                player.setVideoScalingMode(
+                        MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+            } catch (Exception ignored) {}
             player.prepareAsync();
         } catch (Exception e) {
             showError("No se pudo abrir el vídeo.", e);
@@ -3723,7 +3836,12 @@ public class PlayerActivity extends Activity implements TextureView.SurfaceTextu
                         Toast.LENGTH_SHORT).show();
                 return;
             }
-            Bitmap bmp = texture.getBitmap();
+            // v57: captura en la resolución original del vídeo
+            // (con tope 4K para no agotar memoria), no a tamaño vista.
+            Bitmap bmp = (videoW > 0 && videoH > 0
+                    && (long) videoW * videoH <= 3840L * 2160L)
+                    ? texture.getBitmap(videoW, videoH)
+                    : texture.getBitmap();
             if (bmp == null) {
                 Toast.makeText(this, "No se pudo capturar este fotograma",
                         Toast.LENGTH_SHORT).show();

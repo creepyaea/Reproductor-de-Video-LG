@@ -1,3 +1,22 @@
+## v57 (2026-12-30) — brillo instantáneo, calidad original, rojo más claro
+- Brillo al deslizar: se decide a los 6dp (antes 12dp + diagonal;
+  zona roja 24dp -> 8dp), sensibilidad x2.2 (rango completo en menos
+  de media pantalla, antes toda la altura), sin guardar prefs ni
+  relayout en cada movimiento (se guarda al soltar): sin retraso.
+- Botones de velocidad un poco más chicos: −/+ 44->38dp, etiqueta
+  60x44->52x38dp, total 152x44->128x38dp, letra 26/18->22/16.
+- Calidad original: búfer de la superficie fijado a la resolución
+  real del vídeo (al preparar, al cambiar tamaño y al girar) +
+  TextureView opaca; captura en resolución original (tope 4K).
+  Antes el decodificador renderizaba al tamaño de la vista y la
+  GPU estiraba: vídeos borrosos.
+- Rojo 20% más claro: 8B0000 -> A70000 (letras de menú y panel
+  inferior), porque se veía muy oscuro.
+- OJO firma: esta compilación usa una clave debug nueva (la de v56
+  no está en el repo); para instalar v57 hay que desinstalar v56
+  primero. Los ajustes/posiciones locales se pierden al desinstalar.
+- Pendiente prueba en teléfono.
+
 
 ## v50 (2026-12-29)
 Sin recuadro central al cambiar velocidad (solo etiqueta − x1.0 +). Favoritos compartidos con la Galería v46 vía su FavoritesProvider (solo Galería/Reproductor, URI canónica); opción Favoritos en el desplegable verde: videos favoritos y, en vista Carpeta, álbumes con favoritos. Sin subir a GitHub.
